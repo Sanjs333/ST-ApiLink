@@ -192,6 +192,12 @@ export function connectionDraftValue({ mainApi, metadata, reverseProxy = '', pro
     const fields = { ...(metadata?.fields ?? {}) };
     // The selected model already has its own canonical field.
     delete fields.custom_model;
+    if (metadata?.source === 'custom') {
+        // The browser's textareas return LF even when a loaded profile used CRLF.
+        for (const field of ['custom_include_headers', 'custom_include_body', 'custom_exclude_body']) {
+            if (typeof fields[field] === 'string') fields[field] = fields[field].replace(/\r\n?/g, '\n');
+        }
+    }
     return {
         mainApi,
         source: metadata?.source ?? '',

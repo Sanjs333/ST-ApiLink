@@ -15,6 +15,7 @@ import { rebindProfileSecret } from '../secrets/deduplication.js';
 import { PROXY_AUTH_SOURCES, createUsageHistory, observeUsageRequests, requestMatchesConnection } from './usage.js';
 import { readProfileGroups, isGroupableProfile as groupable, sameProfileAddress, suggestProfileGroups, modelVariant, stableGroupValue } from './groups.js';
 import { saveProfileSettings } from './persistence.js';
+import { installCustomUrlUndo } from './custom-url-undo.js';
 
 export function sourceKey(source, fields = {}) {
     if (source === 'vertexai') return fields.vertexai_auth_mode === 'full'
@@ -382,7 +383,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         if (state && state.version !== 1) throw new Error('此连接格式暂不支持，请保留原配置。');
         return state?.active ?? { provider: null, models: { mode: 'discover' }, auth: { mode: 'bearer', required: false } };
     }
-    function applyCustomCredential(credential) {
+    function applyCustomCredential(credential, reason) {
         const state = oai_settings.custom_provider_state;
         const base = customBase();
         const snapshot = validateCustomSnapshot({ version: 1, settings: captureCustomFields(oai_settings, true), ...base, credential });
@@ -395,7 +396,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                 state.active.credential = credential; released = true;
             }
         }
-        try { restoreCustomConnection(snapshot); }
+        try { restoreCustomConnection(snapshot, reason); }
         catch (error) { if (released && state?.active === base) state.active.credential = oldCredential; throw error; }
         onChange();
     }
@@ -654,6 +655,17 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         eventSource.on(type, wrapped);
         listeners.push(() => eventSource.removeListener(type, wrapped));
     }
+    const customUrlUndo = supportsNativeCustom ? installCustomUrlUndo({
+        getActive: () => !switchingProfileDepth && !verifiedCreationDepth && main_api === 'openai' && oai_settings.chat_completion_source === 'custom'
+            ? oai_settings.custom_provider_state?.active : null,
+        getUrl: () => oai_settings.custom_url,
+        restore: credential => applyCustomCredential(credential, 'edit'),
+    }) : null;
+    if (customUrlUndo) {
+        listeners.push(customUrlUndo.cleanup);
+        listen(event_types.MAIN_API_CHANGED, customUrlUndo.reset);
+        listen(event_types.CHATCOMPLETION_SOURCE_CHANGED, customUrlUndo.reset);
+    }
     listen(event_types.CONNECTION_PROFILE_CREATED, profile => {
         if (!authored) {
             attach(profile, { fresh: true });
@@ -675,6 +687,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
     listen(event_types.CONNECTION_PROFILE_LOADED, async name => {
         const current = selected();
         if (typeof name === 'string' && name !== (current?.name ?? '<None>')) return;
+        customUrlUndo?.reset();
         const profile = current ? structuredClone(current) : null;
         const revision = ++loadRevision;
         const isCurrent = () => !disposed && revision === loadRevision && (selected()?.id ?? null) === (profile?.id ?? null);
