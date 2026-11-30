@@ -182,7 +182,7 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
     }
 
     const createButton = button('新建连接组', () => act(createGroup));
-    const assignButton = button('归入连接组', () => act(assignSelected));
+    const assignButton = button('归入连接组', () => act(assignSelected), 'cw-bulk-footer-action', { textOnly: true });
     const stateGroups = () => runtime.groups().filter(group => group.profileIds.length
         && (visibleGroupIds ? visibleGroupIds.has(group.id) : filter.value !== 'ungrouped' && (!filter.value || filter.value === group.id)));
     const stateButton = button('全部收起', () => {

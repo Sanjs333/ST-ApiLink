@@ -373,6 +373,9 @@ select.cw-picker-native.select2-hidden-accessible {
 .cw-editor-popup .popup-body { height: auto !important; }
 .cw-popup .popup-controls { box-sizing: border-box; width: 100%; align-self: stretch; justify-content: flex-end; flex: none; flex-wrap: nowrap; gap: 8px; margin-top: 12px; }
 .cw-popup .popup-controls .menu_button { margin: 0; }
+.cw-popup:not(.cw-bulk-mode) .popup-controls > .cw-bulk-footer-action,
+.cw-popup.cw-bulk-mode .popup-controls > .popup-button-ok { display: none !important; }
+.cw-popup.cw-bulk-mode .popup-controls { flex-wrap: wrap; }
 .cw-popup .popup-controls .cw-popup-action { font: inherit; white-space: nowrap; background-color: var(--crimson70a); box-shadow: 0 0 5px var(--white20a); }
 .cw-popup .popup-controls .cw-popup-action:not(:disabled):hover { background-color: var(--white30a); }
 .cw-popup .popup-controls .cw-delete-profile-action { margin-inline-end: auto; }

@@ -11,7 +11,7 @@ import { addLocaleData, getCurrentLocale, translate } from '../../../i18n.js';
 import { installApiSelects } from './native/api-selects.js';
 import { installCustomModels, CUSTOM_MODEL_SOURCES } from './models/custom.js';
 import { createProfileRuntime, sourceKey, isDispatchingProfile } from './profiles/runtime.js';
-import { createProfileSelectionHandler } from './profiles/selection.js';
+import { createProfilePlaceholder, createProfileSelectionHandler } from './profiles/selection.js';
 import { createSecretManager, secretName, MANAGED_SECRET_KEYS } from './secrets/manager.js';
 import { editProfile, sourceLabel } from './profiles/editor.js';
 import { element, button, dialog, field, searchInput, showError, installNativeSizing } from './ui/common.js';
@@ -22,6 +22,8 @@ import { confirmProfileDeletion, confirmUnsavedProfileSwitch } from './profiles/
 import { removeProfilesWithKeys } from './profiles/removal.js';
 import { localizeOwnNodes, installConnectionDetailsLocalization } from './native/localization.js';
 import { API_LOCALE, installApiLocalization } from './native/api-localization.js';
+import { installApiFieldLocalization } from './native/api-fields-localization.js';
+import { installApiParameterLocalization } from './native/api-parameter-localization.js';
 import { listMergedModels, removeMergedModel } from './models/legacy.js';
 import { matchesIdleDays, compareUsageTimes, describeUsage } from './profiles/usage.js';
 import { createProfileGroupControls } from './profiles/group-controls.js';
@@ -61,6 +63,7 @@ const settings = () => {
 export async function init() {
     if (active) return;
     const removers = [];
+    const locale = getCurrentLocale();
     const removeCompatibility = installHostCompatibility();
     const models = installCustomModels({
         getSettings: settings, saveSettings: saveSettingsDebounced, onError: showError,
@@ -79,9 +82,9 @@ export async function init() {
     const keyInputAttributes = new Map();
     const keyToolbarRows = new Set();
     const nativeProfileControls = new Map();
-    const draftOptionLabels = new Map();
     const runtime = createProfileRuntime({ models, onError: showError, onBeforeSwitch: beforeProfileSwitch, onChange: () => { renderStatus(); managerRender?.(); } });
-    removers.push(installConnectionDetailsLocalization({ getProfile: () => runtime.selected() }));
+    const profilePlaceholder = createProfilePlaceholder({ getDraftName: runtime.newConnectionName });
+    removers.push(installConnectionDetailsLocalization({ locale, getProfile: () => runtime.selected() }));
     const vault = createSecretManager(runtime);
     let stopped = false;
     let pendingProfileSwitch = false;
@@ -149,23 +152,8 @@ export async function init() {
         projectCustomKeyRow();
     }
 
-    function projectDraftName() {
-        const name = runtime.newConnectionName?.();
-        const option = document.querySelector('#connection_profiles option[value=""]');
-        for (const [node, original] of draftOptionLabels) {
-            if (node === option && name) continue;
-            if (node.text === original.projected) node.text = original.text;
-            draftOptionLabels.delete(node);
-        }
-        if (!option || !name) return;
-        const projected = `${name}（未保存）`;
-        if (!draftOptionLabels.has(option)) draftOptionLabels.set(option, { text: option.text, projected });
-        draftOptionLabels.get(option).projected = projected;
-        if (option.text !== projected) option.text = projected;
-    }
-
     function projectProfileControls() {
-        projectDraftName();
+        profilePlaceholder.sync();
         const manualSave = main_api === 'openai' && !runtime.selected();
         const specs = [
             ['create_connection_profile', '将当前连接另存为新方案'],
@@ -506,15 +494,22 @@ export async function init() {
                 updateControls();
             });
         } });
-        const bulkCopy = button('复制所选', guarded(() => batchAction(false)));
-        const bulkDelete = button('删除所选', guarded(() => batchAction(true)));
-        const clear = button('清空选择', () => scroller.preservePosition(() => { selection.clear(); selectedVisibleCount = 0; updateControls(); }));
-        const toggle = button('多选', () => scroller.preservePosition(() => {
-            multi = !multi;
-            if (!multi) { selection.clear(); selectedVisibleCount = 0; }
-            usageControls.setMulti(multi);
-            render();
-        }), 'cw-multi-toggle');
+        const bulkCopy = button('复制', guarded(() => batchAction(false)), 'cw-bulk-footer-action', { textOnly: true });
+        const bulkDelete = button('删除', guarded(() => batchAction(true)), 'cw-bulk-footer-action', { textOnly: true });
+        function setMulti(enabled) {
+            if (busy || multi === enabled) return;
+            scroller.preservePosition(() => {
+                multi = enabled;
+                if (!multi) selection.clear();
+                usageControls.setMulti(multi);
+                render();
+            });
+        }
+        const toggle = button('多选', () => setMulti(!multi), 'cw-multi-toggle');
+        const cancelMulti = button('取消', () => {
+            setMulti(false);
+            if (!multi) toggle.focus({ preventScroll: true });
+        }, 'cw-bulk-footer-action');
         const scroller = continuousList(list, profile => {
                 if (profile.kind === 'group') return groups.renderHeading(profile);
                 const problems = runtime.problems(profile);
@@ -573,6 +568,7 @@ export async function init() {
             const selected = selection.size;
             const inView = selectedVisibleCount;
             bulkControls.hidden = !multi;
+            root.closest('dialog')?.classList.toggle('cw-bulk-mode', multi);
             total.hidden = multi;
             total.textContent = `共 ${entries.length} 个`;
             toggle.disabled = busy;
@@ -588,7 +584,8 @@ export async function init() {
             count.title = hidden ? `其中 ${hidden} 个不在当前筛选结果中，批量操作包含这些已选方案` : '批量操作包含全部已选方案';
             selectionNote.textContent = hidden ? `已选 ${selected} 个方案，其中 ${hidden} 个不在当前筛选结果中` : '';
             selectionNote.hidden = !multi || !hidden;
-            bulkCopy.disabled = bulkDelete.disabled = clear.disabled = busy || !selected;
+            bulkCopy.disabled = bulkDelete.disabled = busy || !selected;
+            cancelMulti.disabled = busy;
             query.disabled = busy;
             usageControls.setDisabled(busy);
             groups?.update();
@@ -618,45 +615,49 @@ export async function init() {
             updateControls();
         }
         async function batchAction(remove) {
+            if (!multi || busy) return;
             const targets = selectedProfiles(runtime.profiles(), new Set(selection)).map(profile => profile.id);
             if (!targets.length) throw new Error('请先勾选连接方案。');
-            const options = remove ? await deletionOptions(selectedProfiles(runtime.profiles(), targets)) : null;
-            if (remove && !options) return;
             busy = true; updateControls();
             let completed = 0, failed = 0;
-            let deletionResult = null;
             try {
+                if (remove) {
+                    const options = await deletionOptions(selectedProfiles(runtime.profiles(), targets));
+                    if (!options || closed) return;
+                    const result = await runtime.batch(() => removeProfiles(targets, options, {
+                        shouldStop: () => closed,
+                        onProgress: ({ phase, index, total }) => {
+                            progress.textContent = `正在删除${phase === 'keys' ? '密钥' : '方案'} ${index} / ${total}…`;
+                        },
+                    }));
+                    for (const id of result.removedIds) selection.delete(id);
+                    progress.textContent = deletionMessage(result, options.deleteKeys);
+                    return;
+                }
                 await runtime.batch(async () => {
-                    if (remove) {
-                        deletionResult = await removeProfiles(targets, options, { shouldStop: () => closed,
-                            onProgress: ({ phase, index, total }) => {
-                                progress.textContent = `正在删除${phase === 'keys' ? '密钥' : '方案'} ${index} / ${total}…`;
-                            } });
-                        for (const id of deletionResult.removedIds) selection.delete(id);
-                        completed = deletionResult.completed; failed = deletionResult.failed;
-                        return;
-                    }
                     for (const id of targets) {
                         if (closed) break;
                         const profile = runtime.profiles().find(entry => entry.id === id);
                         if (!profile) { selection.delete(id); continue; }
-                        progress.textContent = `正在${remove ? '删除' : '复制'} ${completed + failed + 1} / ${targets.length}…`;
+                        progress.textContent = `正在复制 ${completed + failed + 1} / ${targets.length}…`;
                         try {
                             await runtime.duplicate(profile); completed++;
                         } catch { failed++; }
                     }
                 });
+                progress.textContent = `已复制 ${completed} 个方案` + (failed ? `，${failed} 个失败，可重试` : '');
             } finally { busy = false; render(); }
-            progress.textContent = remove ? deletionMessage(deletionResult, options.deleteKeys)
-                : `已复制 ${completed} 个方案` + (failed ? `，${failed} 个失败，可重试` : '');
         }
         managerRender = render;
         const selectionNote = element('div', { class: 'cw-note cw-selection-note', hidden: true, role: 'status' });
-        const bulkControls = element('div', { class: 'cw-bulk' }, [selectAll, count, clear, ...(groups ? [groups.assignButton] : []), bulkCopy, bulkDelete]);
+        const bulkControls = element('div', { class: 'cw-bulk' }, [selectAll, count]);
+        const footer = element('div', { class: 'cw-footer' }, [...(groups ? [groups.assignButton] : []), bulkCopy, bulkDelete, cancelMulti]);
         root.addEventListener('cw-action-settled', updateControls);
+        // Footer actions are moved outside root by dialog().
+        for (const control of footer.children) control.addEventListener('cw-action-settled', updateControls);
         root.append(element('div', { class: 'cw-header' }, [element('h3', { text: '管理连接方案' }), total, ...(groups ? [groups.stateButton] : []), usageControls.sortButton, ...(groups ? [groups.createButton] : []), toggle]),
             groups ? element('div', { class: 'cw-search-row' }, [query, groups.filter]) : query,
-            usageControls.filterRow, bulkControls, selectionNote, list, progress);
+            usageControls.filterRow, bulkControls, selectionNote, list, progress, footer);
         const unsubscribeUsage = runtime.usage?.subscribe(() => render());
         render();
         try { await dialog(root); } finally { closed = true; managerRender = null; unsubscribeUsage?.(); scroller.cleanup(); }
@@ -825,10 +826,11 @@ export async function init() {
         ...Object.values(CUSTOM_MODEL_SOURCES).map(config => config.selector)].join(', ');
     const labelMounts = labelControls + ', #view_connection_profile, .stcm--btn';
     const observer = new MutationObserver(records => {
-        if (stopped || renderTimer !== null || !records.some(record => record.target instanceof Element
+        if (stopped || !records.some(record => record.target instanceof Element
             && (record.target.closest(labelControls) || [...record.addedNodes].some(node => node instanceof Element
                 && (node.matches(labelMounts) || node.querySelector(labelMounts)))))) return;
-        renderTimer = setTimeout(() => { renderTimer = null; mount(); enhanceLabels(); }, 30);
+        profilePlaceholder.sync();
+        if (renderTimer === null) renderTimer = setTimeout(() => { renderTimer = null; mount(); enhanceLabels(); }, 30);
     });
     observer.observe(document.getElementById('rm_api_block') ?? document.body, { childList: true, subtree: true });
     removers.push(() => { observer.disconnect(); clearTimeout(renderTimer); });
@@ -843,7 +845,10 @@ export async function init() {
     removers.push(removePickers);
     const apiDrawer = document.getElementById('rm_api_block');
     apiDrawer?.classList.add('cw-api-spacing');
-    removers.push(() => apiDrawer?.classList.remove('cw-api-spacing'), installNativeSizing(), installApiLocalization(getCurrentLocale()));
+    removers.push(
+        () => apiDrawer?.classList.remove('cw-api-spacing'), installNativeSizing(),
+        installApiLocalization(locale), installApiFieldLocalization(locale), installApiParameterLocalization(locale),
+    );
     addLocaleData('zh-cn', TRANSLATIONS);
     localizeOwnNodes(document, TRANSLATIONS, translate);
     refreshCustomConnection();
@@ -870,8 +875,7 @@ export async function init() {
                     }
                 }
             }
-            for (const [option, original] of draftOptionLabels) if (option.text === original.projected) option.text = original.text;
-            draftOptionLabels.clear();
+            profilePlaceholder.cleanup();
             noKeyControl?.remove();
             for (const node of hiddenCredentialNodes) node.classList.remove('cw-merged-credential-hidden');
             for (const row of keyToolbarRows) row.classList.remove('cw-key-toolbar');

@@ -21,6 +21,11 @@ const CUSTOM_CONNECTION_MESSAGES = {
     'This provider has neither a registration nor a saved connection.': '此服务商未注册，也没有已保存的连接配置。',
     'Unsupported Custom provider state version.': '不支持此版本的自定义服务商配置。',
     'Unsupported Custom provider state version. Keep this record and use a supporting build.': '不支持此版本的自定义服务商配置。请保留这条记录，并使用支持该配置的酒馆版本。',
+    'Unsupported Custom connection version. Keep this record and use a supporting build.': '不支持此版本的自定义连接。请保留这条记录，并使用支持该配置的酒馆版本。',
+    'Unsupported Custom profile version.': '不支持此版本的自定义连接方案。',
+    'A saved Custom connection requires all six explicit fields.': '已保存的自定义连接缺少必填的连接设置。',
+    'A connection profile is still being applied.': '正在应用连接方案，请稍后再试。',
+    'The remembered Manual connection is unavailable.': '此前保存的手动连接不可用。',
     'Unsupported Custom authentication envelope.': '不支持此自定义连接的认证配置格式。',
     'Use an HTTP(S) API root without credentials, a query, or a fragment.': '请输入 HTTP(S) API 基础地址，不要包含用户名、密码、查询参数或片段。',
     'Use the API root, not the /chat/completions URL.': '请输入 API 基础地址，不要包含 /chat/completions 路径。',
@@ -75,39 +80,18 @@ const API_LOCALE = {
     'No profile selected.': '未选择连接方案。',
 };
 
-const PROVIDER_WARNING = 'Deselect inapplicable provider(s) or select an applicable provider to avoid a 404 error.';
-const ATTRIBUTES = [
-    ['#openrouter_provider_warning_text, #openrouter_provider_warning_chat, #nanogpt_provider_warning', 'title', PROVIDER_WARNING, '取消选择不适用的服务商，或选择适用的服务商，以避免 404 错误。'],
-    ['#vertexai_express_project_id', 'placeholder', 'Enter your Project ID', '请输入项目 ID'],
-    ['#vertexai_region', 'placeholder', 'e.g., global, us-central1, europe-west1, asia-northeast1', '例如 global、us-central1、europe-west1、asia-northeast1'],
-];
-
-const STATIC_TEXT = [
-    ['#koboldcpp_hint', 'KoboldCpp works better when you select the Text Completion API and then KoboldCpp as a type!', '建议使用“文本补全”API，并将类型设为 KoboldCpp，以获得更好的兼容性。'],
-    ['#siliconflow_form > h4', 'SiliconFlow API Key', '硅基流动 API 密钥'],
-    ['#siliconflow_form > h4', 'SiliconFlow Model', '硅基流动模型'],
-];
-const GROUP_LABELS = {
-    'GPT-4 Turbo and GPT-4': 'GPT-4 Turbo 和 GPT-4',
-    'Other': '其他',
-    'External': '外部模型',
-    'Versions': '版本',
-    'Jamba (Latest)': 'Jamba（最新版）',
-    'Jamba 1.6 (Deprecated)': 'Jamba 1.6（已弃用）',
-    'Jamba 1.5 (Deprecated)': 'Jamba 1.5（已弃用）',
-    'Jamba-Instruct (Deprecated)': 'Jamba-Instruct（已弃用）',
-    'Perplexity Sonar Models': 'Perplexity Sonar 模型',
-    'Offline Models': '离线模型',
-    'Deprecated Models': '已弃用的模型',
-    'Stable': '稳定版',
-    'Nightly': '每日构建版',
-    'With Tools': '使用工具',
-    'No Tools': '不使用工具',
-};
-
-// These messages bypass the host's translation API. Match whole strings only.
+// These fixed strings bypass the host's translation API.
 const POPUP_MESSAGES = {
     'Preset name already exists. Overwrite?': '预设名称已存在，要覆盖吗？',
+};
+const POPUP_HEADINGS = {
+    'Quota Error': 'API 额度错误',
+};
+const TOAST_TITLES = {
+    'Chat Completion API': '聊天补全 API',
+    'Text Completion API': '文本补全 API',
+    'Context Size Changed': '上下文大小已更改',
+    'Included settings list updated': '已更新随方案保存的设置',
 };
 const TOAST_MESSAGES = {
     'Connection profile reloaded': '已重新加载连接方案',
@@ -115,86 +99,109 @@ const TOAST_MESSAGES = {
     'Connection profile renamed.': '已重命名连接方案。',
     'Name cannot be empty.': '名称不能为空。',
     'A profile with the same name already exists.': '已存在同名连接方案。',
-    'Included settings list updated': '已更新随方案保存的设置',
     'Press "Update" to record them into the profile.': '点击“更新”将这些设置保存到连接方案。',
     'Connection profile no longer exists.': '此连接方案已不存在。',
     'Please provide a name for the new connection profile.': API_LOCALE['Please provide a name for the new connection profile.'],
     'No profile selected.': API_LOCALE['No profile selected.'],
+    'OpenRouter token saved': '已保存 OpenRouter 令牌。',
+    'Could not verify OpenRouter token. Please try again.': '无法验证 OpenRouter 令牌，请重试。',
+};
+const STATUS_MESSAGES = {
+    'Not checked; use Test Message': API_LOCALE['Not checked; use Test Message'],
 };
 
+const CUSTOM_STATUS = '#rm_api_block #custom_provider_error';
+const ONLINE_STATUS = '#rm_api_block #openai_api .online_status_text';
+const TOAST_TITLE = '#toast-container .toast-title';
+const TOAST_MESSAGE = '#toast-container .toast-message';
+const POPUP_CONTENT = 'dialog.popup .popup-content, #dialogue_popup_text';
+const POPUP_HEADING = ':is(dialog.popup .popup-content, #dialogue_popup_text) > h3';
+const TARGETS = [CUSTOM_STATUS, ONLINE_STATUS, TOAST_TITLE, TOAST_MESSAGE, POPUP_CONTENT, POPUP_HEADING].join(', ');
+
 export { API_LOCALE };
+
+/** Find one plain display string under harmless inline wrappers without replacing any markup. */
+function findPresentationText(element) {
+    let text = null;
+    for (const child of element.childNodes) {
+        if (child.nodeType === 3) {
+            if (!child.data.trim()) continue;
+            if (text) return null;
+            text = child;
+        } else if (child.nodeType === 1) {
+            if (!child.matches('span, b, strong, em, i, small') || child.isContentEditable) return null;
+            if (!child.textContent.trim()) continue;
+            const nested = findPresentationText(child);
+            if (text || !nested) return null;
+            text = nested;
+        }
+    }
+    return text;
+}
+
+function lookup(dictionary, key) {
+    return Object.hasOwn(dictionary, key) ? dictionary[key] : undefined;
+}
+
+function translateMessage(element, text) {
+    if (element.matches(CUSTOM_STATUS)) return lookup(CUSTOM_CONNECTION_MESSAGES, text);
+    if (element.matches(ONLINE_STATUS)) return lookup(STATUS_MESSAGES, text);
+    if (element.matches(TOAST_TITLE)) return lookup(TOAST_TITLES, text);
+    if (element.matches(TOAST_MESSAGE)) {
+        // Do not rewrite unknown upstream diagnostics, even below a known API title.
+        return lookup(TOAST_MESSAGES, text)
+            ?? (element.closest('.toast-error') ? lookup(CUSTOM_CONNECTION_MESSAGES, text) : undefined);
+    }
+    if (element.matches(POPUP_HEADING)) return lookup(POPUP_HEADINGS, text);
+    return lookup(POPUP_MESSAGES, text);
+}
 
 export function installApiLocalization(locale) {
     if (locale !== 'zh-cn') return () => {};
 
-    const restored = [];
-    function localizeAttribute(node, attribute, original, localized) {
-        if (node.getAttribute(attribute) !== original) return;
-        node.setAttribute(attribute, localized);
-        restored.push(() => {
-            if (node.getAttribute(attribute) === localized) node.setAttribute(attribute, original);
-        });
-    }
-    for (const [selector, attribute, original, localized] of ATTRIBUTES) {
-        for (const node of document.querySelectorAll(selector)) localizeAttribute(node, attribute, original, localized);
-    }
-    for (const [selector, original, localized] of STATIC_TEXT) {
-        for (const node of document.querySelectorAll(selector)) {
-            for (const text of node.childNodes) {
-                if (text.nodeType !== 3 || text.data.trim() !== original) continue;
-                const before = text.data;
-                const after = before.replace(original, localized);
-                text.data = after;
-                restored.push(() => { if (text.data === after) text.data = before; });
-            }
+    const changes = new WeakMap();
+    const observed = new WeakSet();
+    function localize(element) {
+        if (!observed.has(element)) {
+            // Observe text edits only in the matching surfaces, not the whole document.
+            observer.observe(element, { characterData: true, subtree: true });
+            observed.add(element);
         }
-    }
-    const groupSelector = '#rm_api_block select:is([id^="model_"][id$="_select"], #custom_prompt_post_processing) > optgroup[label]:not([data-i18n])';
-    for (const group of document.querySelectorAll(groupSelector)) {
-        const original = group.label;
-        if (Object.hasOwn(GROUP_LABELS, original)) localizeAttribute(group, 'label', original, GROUP_LABELS[original]);
+        const node = findPresentationText(element);
+        if (!node) return;
+        const original = node.data;
+        const text = original.trim();
+        const message = translateMessage(element, text);
+        if (message === undefined) return;
+        const localized = original.replace(text, message);
+        changes.set(node, { original, localized });
+        node.data = localized;
     }
 
-    const inlineSelector = '#custom_provider_error';
-    const toastSelector = '#toast-container :is(.toast-title, .toast-message)';
-    const errorToastSelector = '#toast-container .toast-error .toast-message';
-    const selector = `${inlineSelector}, ${toastSelector}, dialog.popup .popup-content, #dialogue_popup_text`;
-    const inlineRestores = new WeakMap();
-    function localize(node) {
-        const inline = node.matches(inlineSelector);
-        // Watch in-place text edits only for the status field, not for the entire page.
-        if (inline) observer.observe(node, { characterData: true, subtree: true });
-        if (node.children.length) return;
-        const original = node.textContent;
-        const text = original.trim();
-        const dictionary = inline ? CUSTOM_CONNECTION_MESSAGES : node.matches(toastSelector) ? TOAST_MESSAGES : POPUP_MESSAGES;
-        let localized = Object.hasOwn(dictionary, text) ? dictionary[text] : null;
-        if (localized === null && node.matches(errorToastSelector) && Object.hasOwn(CUSTOM_CONNECTION_MESSAGES, text)) {
-            localized = CUSTOM_CONNECTION_MESSAGES[text];
-        }
-        if (localized === null) return;
-        node.textContent = localized;
-        if (inline) inlineRestores.set(node, { original, localized });
-    }
     const observer = new MutationObserver(records => {
+        const targets = new Set();
         for (const { target, addedNodes } of records) {
-            const element = target.nodeType === 3 ? target.parentElement : target;
-            if (element?.matches?.(selector)) localize(element);
+            const element = target.nodeType === 1 ? target : target.parentElement;
+            const containing = element?.closest(TARGETS);
+            if (containing) targets.add(containing);
             for (const node of addedNodes) {
                 if (node.nodeType !== 1 || !node.isConnected) continue;
-                if (node.matches(selector)) localize(node);
-                node.querySelectorAll(selector).forEach(localize);
+                if (node.matches(TARGETS)) targets.add(node);
+                if (node.childElementCount) node.querySelectorAll(TARGETS).forEach(match => targets.add(match));
             }
         }
+        for (const element of targets) if (element.isConnected) localize(element);
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    document.querySelectorAll(selector).forEach(localize);
+    document.querySelectorAll(TARGETS).forEach(localize);
     return () => {
         observer.disconnect();
-        for (const node of document.querySelectorAll(inlineSelector)) {
-            const entry = inlineRestores.get(node);
-            if (entry && node.textContent === entry.localized) node.textContent = entry.original;
+        for (const element of document.querySelectorAll(TARGETS)) {
+            const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            for (let node = text.nextNode(); node; node = text.nextNode()) {
+                const entry = changes.get(node);
+                if (entry && node.data === entry.localized) node.data = entry.original;
+            }
         }
-        restored.forEach(restore => restore());
     };
 }

@@ -35,7 +35,7 @@ export async function confirmProfileDeletion(targets, { removable = [], retained
 export async function confirmUnsavedProfileSwitch({ current = null, target = null, draftName = null } = {}) {
     const root = element('div', { class: 'cw-dialog cw-editor cw-unsaved-profile-dialog' });
     const currentName = current ? current.name || '未命名方案' : draftName || '未保存连接';
-    const targetName = target ? target.name || '未命名方案' : '未选择方案';
+    const targetName = target ? target.name || '未命名方案' : '空白连接';
     const message = element('p', { text: `「${currentName}」有尚未保存的修改。切换到「${targetName}」前，请选择如何处理。` });
     message.style.overflowWrap = 'anywhere';
     root.append(element('h3', { text: '切换前保存修改？' }), message);

@@ -236,16 +236,20 @@ export function createSecretManager(runtime, onError = showError) {
                 updateControls();
             });
         } });
-        const clear = button('清空选择', () => scroller.preservePosition(() => { selection.clear(); updateControls(); }));
-        const multiToggle = button('多选', () => {
-            if (state.busy) return;
+        function setMulti(enabled) {
+            if (state.busy || state.multi === enabled) return;
             scroller.preservePosition(() => {
-                state.multi = !state.multi;
+                state.multi = enabled;
                 if (!state.multi) selection.clear();
                 usageControls.setMulti(state.multi);
                 render();
             });
-        }, 'cw-multi-toggle');
+        }
+        const multiToggle = button('多选', () => setMulti(!state.multi), 'cw-multi-toggle');
+        const cancelMulti = button('取消', () => {
+            setMulti(false);
+            if (!state.multi) multiToggle.focus({ preventScroll: true });
+        }, 'cw-bulk-footer-action');
         const addKey = button('新增密钥', guarded(async () => { await add(category.value || allowedKeys[0], allowedKeys); discardDuplicates(); render(); }));
         async function renameByProfile(entries) {
             if (state.busy) return;
@@ -434,7 +438,7 @@ export function createSecretManager(runtime, onError = showError) {
         })) : null;
         const stop = button('停止删除', () => { state.stop = true; });
         stop.hidden = true;
-        const bulkDelete = button('删除所选', guarded(async () => {
+        const bulkDelete = button('删除', guarded(async () => {
             if (!state.multi || state.busy) return;
             state.busy = true; state.stop = false;
             updateControls();
@@ -497,7 +501,7 @@ export function createSecretManager(runtime, onError = showError) {
                     render();
                 }
             }
-        }));
+        }), 'cw-bulk-footer-action', { textOnly: true });
         const scroller = continuousList(list, entry => {
                 const token = tokenFor(entry);
                 const checkbox = element('input', { type: 'checkbox', value: token, hidden: !state.multi, checked: selection.has(token), disabled: state.busy, 'aria-label': '选择 ' + (entry.label || '未命名密钥'), onchange: () => {
@@ -549,12 +553,13 @@ export function createSecretManager(runtime, onError = showError) {
             selectAll.disabled = state.busy || !matches.length;
             const hidden = selected - inView;
             count.textContent = `共 ${matches.length} 把 · 已选 ${selected} 把`;
-            hiddenSelectionNote.textContent = hidden ? `其中 ${hidden} 把不在当前筛选结果中；删除所选仍包含这些密钥。` : '';
+            hiddenSelectionNote.textContent = hidden ? `其中 ${hidden} 把不在当前筛选结果中；批量删除仍包含这些密钥。` : '';
             hiddenSelectionNote.hidden = !state.multi || !hidden;
             count.title = [count.textContent, hiddenSelectionNote.textContent].filter(Boolean).join(' · ');
             browseCount.textContent = `符合当前范围 ${matches.length} 把`;
             browseCount.hidden = state.multi;
             bulkControls.hidden = !state.multi;
+            root.closest('dialog')?.classList.toggle('cw-bulk-mode', state.multi);
             multiToggle.title = state.multi ? '退出多选' : '多选';
             multiToggle.setAttribute('aria-label', multiToggle.title);
             multiToggle.setAttribute('aria-pressed', String(state.multi));
@@ -563,7 +568,7 @@ export function createSecretManager(runtime, onError = showError) {
             bulkDelete.disabled = state.busy || !selected;
             bulkRename.disabled = state.busy || !selection.canRename(state.multi);
             bulkRename.title = state.multi ? '按方案名批量重命名所选密钥（包含筛选隐藏的已选项）' : '按方案名批量重命名当前筛选结果';
-            clear.disabled = state.busy || !selection.size;
+            cancelMulti.disabled = state.busy;
             addKey.disabled = scanDuplicates.disabled = search.disabled = category.disabled = referencesFilter.disabled = state.busy;
             usageControls.setDisabled(state.busy);
             stopScan.hidden = !state.scanning;
@@ -611,11 +616,13 @@ export function createSecretManager(runtime, onError = showError) {
         }
 
         root.addEventListener('cw-action-settled', updateControls);
-        const bulkControls = element('div', { class: 'cw-bulk', hidden: true }, [selectAll, count, clear, bulkDelete, stop]);
+        bulkDelete.addEventListener('cw-action-settled', updateControls);
+        const bulkControls = element('div', { class: 'cw-bulk', hidden: true }, [selectAll, count, stop]);
+        const footer = element('div', { class: 'cw-footer' }, [bulkDelete, cancelMulti]);
         root.append(element('div', { class: 'cw-header' }, [element('h3', { text: title }), browseCount, element('div', { class: 'cw-row-actions' }, [...(noKey ? [noKey] : []), scanDuplicates, stopScan, bulkRename, multiToggle, addKey])]),
             element('div', { class: 'cw-search-row' }, [search, category]),
             element('div', { class: 'cw-search-row cw-management-filters' }, [referencesFilter, usageControls.sortButton]),
-            usageControls.filterRow, bulkControls, hiddenSelectionNote, duplicateSummary, list, progress);
+            usageControls.filterRow, bulkControls, hiddenSelectionNote, duplicateSummary, list, progress, footer);
         progress.textContent = '正在读取密钥列表…';
         updateControls();
         const updateNoneState = () => { if (!state.closed && !disposed) render(); };

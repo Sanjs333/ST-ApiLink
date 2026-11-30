@@ -23,64 +23,144 @@ const LABELS = {
     'Omitted Settings:': '未随方案保存的设置',
 };
 const EXCLUDED_CONNECTION = 'Excluded: keep the current connection. Background requests require a complete override.';
+const UNAVAILABLE_SUFFIX = ' (extension unavailable)';
+
+const isZhCn = locale => typeof locale === 'string' && locale.toLowerCase() === 'zh-cn';
+const readText = node => node.data;
+const writeText = (node, data) => { node.data = data; };
 
 function translateValue(key, value, profile) {
-    if (['Custom Stopping Strings', 'Start Reply With'].includes(key) && value === '<Empty>') return '（空）';
-    if (['Use System Prompt', 'Instruct Mode'].includes(key) && ['true', 'false'].includes(value)) return value === 'true' ? '启用' : '关闭';
+    // The host uses <Empty> for a saved empty string, but the same literal can be user input.
+    const emptyField = key === 'Custom Stopping Strings' ? 'stop-strings' : key === 'Start Reply With' ? 'start-reply-with' : null;
+    if (emptyField && value === '<Empty>' && profile?.[emptyField] === '') return '（空）';
+    if ((key === 'Use System Prompt' || key === 'Instruct Mode') && (value === 'true' || value === 'false')) return value === 'true' ? '启用' : '关闭';
     if (key !== 'Custom connection') return value;
-    if (value === EXCLUDED_CONNECTION) return '未保存连接设置：沿用当前连接。后台请求需要提供完整的连接配置。';
     const snapshot = profile?.['custom-connection'];
+    if (snapshot?.excluded === true && value === EXCLUDED_CONNECTION) return '未保存连接设置：沿用当前连接。后台请求需要提供完整的连接配置。';
     if (!snapshot?.settings) return value;
+
     const base = `${snapshot.provider?.label ?? 'Manual'} · ${snapshot.settings.custom_url} · ${snapshot.settings.custom_model}`;
-    const localizedBase = `${snapshot.provider?.label ?? '手动配置'} · ${snapshot.settings.custom_url} · ${snapshot.settings.custom_model}`;
-    if (value === base) return localizedBase;
-    if (value === `${base} (extension unavailable)`) return `${localizedBase}（服务商扩展未启用）`;
+    if (!snapshot.provider && value === base.trim()) return `手动配置${value.slice('Manual'.length)}`;
+    if (snapshot.provider && value === `${base}${UNAVAILABLE_SUFFIX}`.trim()) {
+        return `${value.slice(0, -UNAVAILABLE_SUFFIX.length)}（服务商扩展未启用）`;
+    }
     return value;
 }
 
-/** Translate the native details display without changing saved or user-entered values. */
-export function localizeConnectionDetails(details, profile = null) {
-    if (!details) return;
-    if (!details.children.length && details.textContent.trim() === 'No profile selected') {
-        details.textContent = '未选择连接方案';
+function singleTextChild(element) {
+    const text = [...element.childNodes].filter(node => node.nodeType === 3 && node.data.trim());
+    return text.length === 1 ? text[0] : null;
+}
+
+function translateDetails(details, profile, read = readText, write = writeText) {
+    const replace = (node, translate) => {
+        if (node?.nodeType !== 3) return;
+        const [, leading, value, trailing] = read(node).match(/^(\s*)([\s\S]*?)(\s*)$/);
+        const translated = translate(value);
+        if (translated !== value) write(node, leading + translated + trailing);
+    };
+
+    if (!details.children.length) {
+        replace(singleTextChild(details), value => value === 'No profile selected' ? '未选择连接方案' : value);
         return;
     }
     for (const label of details.querySelectorAll('strong[data-i18n]')) {
         const key = label.getAttribute('data-i18n');
         if (!Object.hasOwn(LABELS, key)) continue;
-        const text = [...label.childNodes].find(node => node.nodeType === 3 && node.textContent.trim());
-        const translated = LABELS[key] + '：';
-        if (text && text.nodeValue !== translated) text.nodeValue = translated;
+        replace(singleTextChild(label), () => `${LABELS[key]}：`);
         if (key === 'Omitted Settings:') {
             const omitted = label.nextElementSibling;
-            if (!omitted || omitted.tagName !== 'SPAN' || omitted.children.length) continue;
-            const value = omitted.textContent.split(', ').map(name => LABELS[name] ?? name).join('、');
-            if (value !== omitted.textContent) omitted.textContent = value;
-            continue;
-        }
-        for (let sibling = label.nextSibling; sibling; sibling = sibling.nextSibling) {
-            if (sibling.nodeType !== 3 || !sibling.textContent.trim()) continue;
-            const [, leading, value, trailing] = sibling.textContent.match(/^(\s*)([\s\S]*?)(\s*)$/);
-            const localized = translateValue(key, value, profile);
-            if (localized !== value) sibling.nodeValue = leading + localized + trailing;
+            if (omitted?.tagName !== 'SPAN' || omitted.children.length) continue;
+            replace(singleTextChild(omitted), value => {
+                const names = value.split(', ');
+                // The host emits a list of fixed setting labels, not saved setting values.
+                return names.every(name => name !== key && Object.hasOwn(LABELS, name))
+                    ? names.map(name => LABELS[name]).join('、') : value;
+            });
+        } else {
+            // In view.html the setting value is the text immediately after its label.
+            replace(label.nextSibling, value => translateValue(key, value, profile));
         }
     }
 }
 
-/** Native details are rendered asynchronously and replaced whenever the selected profile changes. */
-export function installConnectionDetailsLocalization({ root = document, getProfile = () => null } = {}) {
+/** Translate a single native details render without changing saved or user-entered values. */
+export function localizeConnectionDetails(details, profile = null, locale = details?.ownerDocument.documentElement?.lang) {
+    if (details && isZhCn(locale)) translateDetails(details, profile);
+}
+
+/** Pass the host locale explicitly, or fall back to the root document's language at install time. */
+export function installConnectionDetailsLocalization({
+    root = document,
+    getProfile = () => null,
+    locale = (root.ownerDocument ?? root).documentElement?.lang,
+} = {}) {
+    if (!isZhCn(locale)) return () => {};
+
     const documentRef = root.ownerDocument ?? root;
-    const localize = () => localizeConnectionDetails(root.matches?.(DETAILS_SELECTOR) ? root : root.querySelector(DETAILS_SELECTOR), getProfile());
-    const observer = new documentRef.defaultView.MutationObserver(records => {
-        if (records.some(record => {
-            const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-            return target?.closest(DETAILS_SELECTOR) || [...record.addedNodes].some(node => node.nodeType === 1
-                && (node.matches(DETAILS_SELECTOR) || node.querySelector(DETAILS_SELECTOR)));
-        })) localize();
+    const findDetails = scope => scope.matches?.(DETAILS_SELECTOR) ? scope : scope.querySelector(DETAILS_SELECTOR);
+    const drawer = root.querySelector('#sys-settings-button') ?? root.querySelector('#rm_api_block');
+    const initialDetails = findDetails(root);
+    // Watch the drawer's mount for replacements, but limit text observation to the details.
+    const mount = drawer?.parentNode;
+    const scope = mount && (!initialDetails || mount.contains(initialDetails)) ? mount : root;
+    let details = null;
+    let changed = new Map();
+
+    function restoreUntracked(next) {
+        for (const [node, { original, translated }] of changed) {
+            if (!next.has(node) && node.data === translated) node.data = original;
+        }
+        changed = next;
+    }
+
+    function forgetHostEdits(records) {
+        // A host write owns the text again, even if it wrote the same visible string.
+        for (const record of records) if (record.type === 'characterData') changed.delete(record.target);
+    }
+
+    function refresh() {
+        const nextDetails = findDetails(scope);
+        if (nextDetails !== details) {
+            detailsObserver.disconnect();
+            details = nextDetails;
+            if (details) detailsObserver.observe(details, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['data-i18n'] });
+        }
+        const next = new Map();
+        if (details) {
+            const read = node => {
+                const entry = changed.get(node);
+                return entry?.translated === node.data ? entry.original : node.data;
+            };
+            translateDetails(details, getProfile(), read, (node, translated) => {
+                next.set(node, { original: read(node), translated });
+                if (node.data !== translated) writeText(node, translated);
+            });
+        }
+        restoreUntracked(next);
+        // Only our synchronous Text.data writes are queued here; don't reprocess them.
+        detailsObserver.takeRecords();
+    }
+
+    const detailsObserver = new documentRef.defaultView.MutationObserver(records => {
+        forgetHostEdits(records);
+        refresh();
     });
-    observer.observe(root.querySelector('#rm_api_block') ?? (root.nodeType === 9 ? root.body : root), { childList: true, subtree: true });
-    localize();
-    return () => observer.disconnect();
+    const mountObserver = new documentRef.defaultView.MutationObserver(records => {
+        if ((details && !scope.contains(details)) || records.some(record => !details?.contains(record.target)
+            && [...record.addedNodes].some(node => node.nodeType === 1 && findDetails(node)))) {
+            forgetHostEdits(detailsObserver.takeRecords());
+            refresh();
+        }
+    });
+    if (!scope.matches?.(DETAILS_SELECTOR)) mountObserver.observe(scope, { childList: true, subtree: true });
+    refresh();
+    return () => {
+        mountObserver.disconnect();
+        forgetHostEdits(detailsObserver.takeRecords());
+        detailsObserver.disconnect();
+        restoreUntracked(new Map());
+    };
 }
 
 /** Translate only this extension's keys, preserving controls inserted into native headings. */
