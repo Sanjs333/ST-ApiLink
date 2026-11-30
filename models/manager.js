@@ -18,20 +18,30 @@ export async function manageCustomModels({ initialSource, getActiveModel, listMo
         if (busy) return;
         busy = true;
         updateControls();
-        try { await callback(); status.textContent = ''; }
-        catch (error) { status.textContent = error.message; onError(error); }
+        try { status.textContent = await callback(); }
+        catch (error) { status.textContent = error.message; }
         finally { busy = false; updateControls(); }
     };
-    const use = button('使用', () => act(() => useModel(source.value, selected.value)));
-    const remove = button('移除', () => act(async () => { await removeModel(source.value, selected.value); render(); }));
+    const use = button('使用', () => act(async () => {
+        await useModel(source.value, selected.value);
+        return '已选择此模型。';
+    }));
+    const remove = button('移除', () => act(async () => {
+        const removed = await removeModel(source.value, selected.value);
+        render();
+        return removed ? '已移除自定义模型。' : '此自定义模型已不存在。';
+    }));
     const add = button('添加模型', () => act(async () => {
         const value = id.value.trim();
+        const exists = entries.some(entry => entry.id === value);
         await addModel(source.value, value, label.value || value);
         id.value = ''; label.value = '';
         render(value);
+        return exists ? '已更新自定义模型。' : '已添加自定义模型。';
     }));
     function updateControls() {
-        source.disabled = selected.disabled = id.disabled = label.disabled = add.disabled = busy;
+        source.disabled = selected.disabled = id.disabled = label.disabled = busy;
+        add.disabled = busy || !id.value.trim();
         use.disabled = remove.disabled = busy || !selected.value;
         details.textContent = selected.value;
     }
@@ -54,6 +64,7 @@ export async function manageCustomModels({ initialSource, getActiveModel, listMo
     }
     source.addEventListener('change', () => { status.textContent = ''; render(getActiveModel(source.value)); });
     selected.addEventListener('change', updateControls);
+    id.addEventListener('input', () => { status.textContent = ''; updateControls(); });
     root.addEventListener('cw-action-settled', updateControls);
     root.append(element('h3', { text: '自定义模型' }), field('模型所属来源', source),
         field('已添加模型', element('div', { class: 'cw-field-inline cw-model-input' }, [selected, use, remove])), details,

@@ -1,4 +1,4 @@
-import { element, button, dialog, field, showError } from '../ui/common.js';
+import { element, button, dialog, field, notify, showError } from '../ui/common.js';
 import { installModelPicker } from '../models/picker.js';
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
 import { buildProfileGroupRows } from './groups.js';
@@ -65,6 +65,7 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
             include.disabled = !candidates.length;
             if (name.value === previousDefault) name.value = defaultGroupName(profile);
             previousDefault = defaultGroupName(profile);
+            updateSave();
         };
         base.addEventListener('change', refresh);
         const save = button('保存', async () => {
@@ -74,8 +75,12 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
                 filter.value = group.id;
                 onChange(true);
                 closeEditor(root);
-            } catch (error) { status.textContent = error.message; report(error); }
+                notify('连接组已创建。');
+            } catch (error) { status.textContent = error.message; }
         }, '', { textOnly: true });
+        function updateSave() { save.disabled = !name.value.trim(); }
+        name.addEventListener('input', () => { status.textContent = ''; updateSave(); });
+        save.addEventListener('cw-action-settled', updateSave);
         root.append(element('h3', { text: '新建连接组' }), field('连接组名称', name), field('使用现有连接', base,
             chosen.length > 1 ? `归入已选的 ${chosen.length} 个方案；它们须使用相同地址。` : '按此方案的地址归组，每个方案独立保存密钥和其他设置。'),
         element('label', { class: 'cw-group-include' }, [include, candidateNote]), status,
@@ -94,7 +99,6 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
         const name = element('input', { class: 'text_pole', value: defaultGroupName(preferredProfile(profiles)), autocomplete: 'off', 'aria-label': '连接组名称' });
         const nameField = field('连接组名称', name);
         const status = element('div', { class: 'cw-progress cw-note', role: 'status' });
-        target.addEventListener('change', () => { nameField.hidden = target.value !== 'new'; status.textContent = ''; });
         const save = button('保存', async () => {
             try {
                 const ids = profiles.map(profile => profile.id);
@@ -102,8 +106,18 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
                 else await runtime.assignGroup(ids, target.value === 'none' ? null : target.value);
                 onChange();
                 closeEditor(root);
-            } catch (error) { status.textContent = error.message; report(error); }
+                notify(target.value === 'new' ? '连接组已创建。' : target.value === 'none' ? '已移出连接组。' : '已归入连接组。');
+            } catch (error) { status.textContent = error.message; }
         }, '', { textOnly: true });
+        function updateSave() {
+            const groupId = target.value === 'none' ? null : target.value;
+            save.disabled = target.value === 'new' ? !name.value.trim()
+                : profiles.every(profile => (runtime.groupFor(profile)?.id ?? null) === groupId);
+        }
+        target.addEventListener('change', () => { nameField.hidden = target.value !== 'new'; status.textContent = ''; updateSave(); });
+        name.addEventListener('input', () => { status.textContent = ''; updateSave(); });
+        save.addEventListener('cw-action-settled', updateSave);
+        updateSave();
         root.append(element('h3', { text: '归入连接组' }), field(`已选 ${profiles.length} 个方案`, target,
             '同一地址可以归入同一组；密钥、模型、API 来源和其他设置各自保存。'), nameField, status,
         element('div', { class: 'cw-footer' }, [save]));
@@ -144,12 +158,17 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
         const save = button('保存', async () => {
             try {
                 const created = await runtime.createModelVariant(base, { model: model.value.trim(), name: name.value.trim(), groupId: group.id });
-                onSaved?.(created);
+                if (onSaved) onSaved(created); else notify('模型方案已添加。');
                 collapsed.delete(group.id);
                 onChange();
                 closeEditor(root);
-            } catch (error) { status.textContent = error.message; report(error); }
+            } catch (error) { status.textContent = error.message; }
         }, '', { textOnly: true });
+        const updateSave = () => { save.disabled = !model.value.trim(); };
+        model.addEventListener('input', () => { status.textContent = ''; updateSave(); });
+        model.addEventListener('change', updateSave);
+        save.addEventListener('cw-action-settled', updateSave);
+        updateSave();
         root.append(element('h3', { text: `添加模型方案 · ${group.name}` }), modelField, field('名称（可选）', name), status,
             element('div', { class: 'cw-footer' }, [save]));
         try { await dialog(root); } finally { picker.cleanup(); }
@@ -160,19 +179,27 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
         const name = element('input', { class: 'text_pole', value: group.name, autocomplete: 'off', 'aria-label': '连接组名称' });
         const status = element('div', { class: 'cw-progress cw-note', role: 'status' });
         const save = button('保存', async () => {
-            try { await runtime.renameGroup(group.id, name.value.trim()); onChange(); closeEditor(root); }
-            catch (error) { status.textContent = error.message; report(error); }
+            try {
+                await runtime.renameGroup(group.id, name.value.trim());
+                onChange(); closeEditor(root); notify('连接组名称已保存。');
+            } catch (error) { status.textContent = error.message; }
         }, '', { textOnly: true });
+        function updateSave() {
+            save.disabled = !name.value.trim() || name.value.trim() === group.name.trim();
+        }
+        name.addEventListener('input', () => { status.textContent = ''; updateSave(); });
+        save.addEventListener('cw-action-settled', updateSave);
+        updateSave();
         const edit = button('编辑组内方案', async () => {
             const current = runtime.groups().find(entry => entry.id === group.id);
             const base = preferredProfile(runtime.profiles().filter(profile => current?.profileIds.includes(profile.id)));
             if (!base) { status.textContent = '此连接组已没有可用的方案。'; return; }
-            await onEdit(base);
-            onChange();
+            try { await onEdit(base); onChange(); }
+            catch (error) { status.textContent = error.message; }
         }, '', { textOnly: true });
         const remove = button('解散连接组', async () => {
-            try { await runtime.removeGroup(group.id); onChange(); closeEditor(root); }
-            catch (error) { status.textContent = error.message; report(error); }
+            try { await runtime.removeGroup(group.id); onChange(); closeEditor(root); notify('连接组已解散，方案和密钥已保留。'); }
+            catch (error) { status.textContent = error.message; }
         }, '', { textOnly: true });
         root.append(element('h3', { text: '管理连接组' }), field('连接组名称', name),
             element('div', { class: 'cw-note', text: `组内 ${group.profileIds.length} 个方案按相同地址归类。每个方案独立保存密钥、模型、API 来源和其他设置；编辑一个方案不影响其他方案，更换到其他地址时会移出原组。` }),

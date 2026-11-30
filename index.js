@@ -14,7 +14,7 @@ import { createProfileRuntime, sourceKey, isDispatchingProfile } from './profile
 import { createProfilePlaceholder, createProfileSelectionHandler } from './profiles/selection.js';
 import { createSecretManager, secretName, MANAGED_SECRET_KEYS } from './secrets/manager.js';
 import { editProfile, sourceLabel } from './profiles/editor.js';
-import { element, button, dialog, field, searchInput, showError, installNativeSizing } from './ui/common.js';
+import { element, button, dialog, field, searchInput, notify, showError, installNativeSizing } from './ui/common.js';
 import { continuousList, createUsageControls, bindListRow } from './ui/lists.js';
 import { selectedProfiles, profileDeletionKeys } from './profiles/state.js';
 import { indexDuplicateProfiles } from './profiles/duplicates.js';
@@ -229,7 +229,7 @@ export async function init() {
         if (!noKeyControl) {
             noKeyControl = button('不使用密钥', guarded(() => {
                 const result = runtime.toggleNoKey();
-                if (!result.enabled && !result.restored) toastr.info(result.message, 'API 连接管理');
+                if (!result.enabled && !result.restored) notify(result.message, { type: 'warning' });
                 return result;
             }), 'cw-inline-no-key');
             noKeyControl.id = 'connection-workbench-no-key';
@@ -281,8 +281,8 @@ export async function init() {
     const duplicateDescription = match => `与「${match.name}」的连接配置相同`;
     function notifyProfileSaved(profile, message = '连接方案已保存。', detail = '') {
         const match = profileDuplicates().get(profile?.id);
-        if (match) toastr.info(`已保存，${duplicateDescription(match)}。${detail}`, 'API 连接管理', { escapeHtml: true });
-        else toastr.success(message + detail, 'API 连接管理', { escapeHtml: true });
+        if (match) notify(`已保存，${duplicateDescription(match)}。${detail}`, { type: 'info', detailed: true });
+        else notify(message + detail, { detailed: Boolean(detail) });
     }
 
     function notifyProfileCreated(profile, message) {
@@ -345,6 +345,7 @@ export async function init() {
         setGroupOptions(suggestion.groups, suggestion.defaultGroupId ?? (suggestion.groups.length > 1 ? undefined : null));
         let created = null, saving = false;
         const save = button('保存', async () => {
+            if (saving) return;
             const choice = group.selectedOptions[0];
             if (!choice || choice.disabled) {
                 status.textContent = chooseGroup;
@@ -353,12 +354,12 @@ export async function init() {
             }
             const groupId = choice.value || null;
             saving = true;
+            updateSave();
             if (name) name.disabled = true;
             group.disabled = true;
             status.textContent = '正在保存…';
             try {
                 created = await (name ? runtime.createFromCurrent(name.value.trim(), { groupId }) : runtime.saveNewConnection({ groupId }));
-                notifyProfileCreated(created, name ? '当前连接已保存为新方案。' : undefined);
                 root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
             } catch (error) {
                 // Keep the explicit choice on retry, and require a new choice if it is no longer compatible.
@@ -366,23 +367,29 @@ export async function init() {
                     status.textContent = `原选连接组已不可用，${chooseGroup}`;
                 } else {
                     status.textContent = error.message;
-                    showError(error);
                 }
             } finally {
                 saving = false;
                 if (name) name.disabled = false;
                 group.disabled = false;
+                updateSave();
             }
-        }, '', { textOnly: true });
+        }, '', { textOnly: true, autoDisable: false });
+        function updateSave() {
+            save.disabled = saving || Boolean(name && !name.value.trim()) || group.selectedOptions[0]?.disabled !== false;
+        }
+        name?.addEventListener('input', () => { status.textContent = ''; updateSave(); });
         name?.addEventListener('keydown', event => {
             if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); event.stopPropagation(); save.click(); }
         });
-        group.addEventListener('change', () => { status.textContent = ''; });
+        group.addEventListener('change', () => { status.textContent = ''; updateSave(); });
         root.append(element('h3', { text: draftName ? '选择连接组' : '保存当前连接为新方案' }),
             name ? field('方案名称', name) : element('p', { text: `方案名称：${draftName}` }),
             field('连接组', group), status,
             element('div', { class: 'cw-footer' }, [save]));
+        updateSave();
         await dialog(root, { okButton: '取消', onClosing: () => !saving || Boolean(created) });
+        if (created) notifyProfileCreated(created, name ? '当前连接已保存为新方案。' : undefined);
         return created;
     }
 
@@ -436,8 +443,7 @@ export async function init() {
         if (!options) return false;
         const result = await runtime.batch(() => removeProfiles([current.id], options));
         const message = deletionMessage(result, options.deleteKeys);
-        if (result.failed || result.keysFailed) toastr.warning(message, '删除连接方案');
-        else toastr.success(message, '删除连接方案');
+        notify(message, { type: result.failed || result.keysFailed ? 'warning' : 'success' });
         return result.completed > 0;
     }
 

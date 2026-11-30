@@ -336,6 +336,16 @@ export function searchInput(placeholder, handler) {
     return element('input', { type: 'search', class: 'text_pole', placeholder, 'aria-label': placeholder, oninput: handler });
 }
 
+export function notify(message, { type = 'success', title = '', detailed = false } = {}) {
+    const routine = type === 'success' || type === 'info';
+    return toastr[type](message, title, {
+        timeOut: routine ? (detailed ? 1200 : 700) : 3200,
+        extendedTimeOut: routine ? 500 : 1600,
+        showDuration: 80, hideDuration: 100,
+        escapeHtml: true, preventDuplicates: true,
+    });
+}
+
 export function showError(error) {
     const original = error?.message ?? String(error);
     const messages = {
@@ -345,5 +355,5 @@ export function showError(error) {
         'The profile key is not approved for this API root.': '此方案的密钥地址绑定已失效，请编辑修复。',
         'Choose a stored key for this connection before connecting.': '请选一把已保存密钥；免密接口请选择“不使用密钥”。',
     };
-    toastr.error(messages[original] ?? original, 'API 连接管理');
+    notify(messages[original] ?? original, { type: 'error', title: 'API 连接管理' });
 }

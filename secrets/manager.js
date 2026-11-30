@@ -7,7 +7,7 @@ import { Popup, POPUP_RESULT, POPUP_TYPE, callGenericPopup } from '../../../../p
 import { indexSecretReferences, referencingProfiles } from '../profiles/state.js';
 import { sourceKey } from '../profiles/runtime.js';
 import { createSecretSelection } from './selection.js';
-import { element, button, field, dialog, searchInput, showError, themedPopupOptions } from '../ui/common.js';
+import { element, button, field, dialog, searchInput, notify, showError, themedPopupOptions } from '../ui/common.js';
 import { continuousList, bindListRow, createUsageControls } from '../ui/lists.js';
 import { groupDuplicateSecrets, mergeDuplicateSecrets } from './deduplication.js';
 import { requestSecretJson, scanSecretFingerprints } from './scanner.js';
@@ -49,43 +49,67 @@ export function createSecretManager(runtime, onError = showError) {
     async function edit(entry, presentation) {
         const current = secret_state[entry.key]?.find(item => item.id === entry.id);
         if (!current) throw new Error('此密钥已不存在，请刷新列表。');
+        const originalName = current.label?.trim() ?? '';
         const root = element('div', { class: 'cw-dialog cw-editor cw-secret-editor' });
         const label = element('input', { class: 'text_pole', value: current.label ?? '', placeholder: presentation.targetName ?? '密钥名称', autocomplete: 'off', 'aria-label': '密钥名称' });
         const value = element('textarea', { class: 'text_pole', rows: entry.key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT ? 10 : 3,
             readOnly: true, autocomplete: 'off', spellcheck: false, placeholder: '正在读取…', 'aria-label': '密钥内容' });
         const status = element('div', { class: 'cw-progress cw-note', role: 'status', 'aria-live': 'polite' });
+        const valueStatus = element('div', { class: 'cw-progress cw-note', role: 'status' });
         const state = { closed: false, controller: new AbortController() };
         sessions.add(state);
-        let saving = false, loaded = false;
+        let saving = false, loaded = false, renamed = false;
         const copy = button('复制密钥内容', guarded(async () => {
             await navigator.clipboard.writeText(value.value);
-            status.textContent = '已复制密钥内容。';
+            valueStatus.textContent = '已复制密钥内容。';
         }), '', { textOnly: true });
         copy.disabled = true;
+        const changed = () => label.value.trim() !== originalName;
         const save = button('保存名称', async () => {
-            if (saving || disposed || state.closed) return;
+            const name = label.value.trim();
+            if (saving || disposed || state.closed || !changed() || !name) return;
             try {
-                if (!label.value.trim()) throw new Error('请输入密钥名称。');
                 saving = true;
-                label.disabled = save.disabled = true;
-                if (label.value.trim() !== current.label) {
-                    await mutate('rename', { key: entry.key, id: entry.id, label: label.value.trim() });
-                    await readSecretState();
-                    await eventSource.emit(event_types.SECRET_EDITED, entry.key);
+                updateSave();
+                status.textContent = '正在保存名称…';
+                await mutate('rename', { key: entry.key, id: entry.id, label: name });
+                await readSecretState();
+                if (!secret_state[entry.key]?.some(item => item.id === entry.id && item.label === name)) {
+                    throw new Error('未能确认名称已保存，请刷新密钥列表后重试。');
                 }
+                await eventSource.emit(event_types.SECRET_EDITED, entry.key);
+                renamed = true;
                 root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
-            } catch (error) { status.textContent = error.message; onError(error); }
-            finally { saving = false; label.disabled = save.disabled = false; }
-        }, '', { textOnly: true });
+            } catch (error) { status.textContent = error.message; }
+            finally { saving = false; updateSave(); }
+        }, '', { textOnly: true, autoDisable: false });
+        function updateSave() {
+            const name = label.value.trim();
+            label.disabled = saving;
+            save.hidden = !changed() || !name;
+            save.disabled = saving || save.hidden;
+            save.setAttribute('aria-busy', String(saving));
+        }
+        label.addEventListener('input', () => {
+            status.textContent = changed() && !label.value.trim() ? '请输入密钥名称。' : '';
+            updateSave();
+        });
+        label.addEventListener('keydown', event => {
+            if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
+                event.preventDefault(); event.stopPropagation();
+                if (!save.disabled) save.click();
+            }
+        });
         root.append(element('h3', { text: '编辑密钥' }),
             element('div', { class: 'cw-fields' }, [field('所属服务', element('span', { text: secretName(entry.key) })),
                 field('记录 ID', element('span', { class: 'cw-secret-record-id', text: entry.id })), field('名称', label),
                 field('关联方案', element('span', { text: presentation.referenceNames || '未被方案引用' })),
-                field(entry.key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT ? 'Service Account JSON（只读）' : '密钥内容（只读）', value)]),
+                field(entry.key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT ? 'Service Account JSON（只读）' : '密钥内容（只读）', value), valueStatus]),
             status, element('div', { class: 'cw-footer' }, [copy, save]));
+        updateSave();
         try {
             const closed = dialog(root, { okButton: '关闭', onClosing: () => {
-                if (saving) return false;
+                if (saving && !renamed) return false;
                 state.closed = true;
                 state.controller.abort();
                 value.value = '';
@@ -105,9 +129,10 @@ export function createSecretManager(runtime, onError = showError) {
             }).catch(error => {
                 if (state.closed || disposed) return;
                 value.placeholder = '无法读取密钥内容';
-                status.textContent = error.status === 403 ? '查看密钥内容需要在酒馆 config.yaml 开启 allowKeysExposure: true，并重启酒馆。' : error.message;
+                valueStatus.textContent = error.status === 403 ? '查看密钥内容需要在酒馆 config.yaml 开启 allowKeysExposure: true，并重启酒馆。' : error.message;
             });
             await closed;
+            if (renamed && !disposed) notify('密钥名称已保存。');
         } finally {
             state.closed = true;
             state.controller.abort();
@@ -117,11 +142,12 @@ export function createSecretManager(runtime, onError = showError) {
             sessions.delete(state);
         }
         function guarded(action) {
-            return async () => { if (!loaded || state.closed || disposed) return; try { await action(); } catch { status.textContent = '复制失败，请选中内容手动复制。'; } };
+            return async () => { if (!loaded || state.closed || disposed) return; try { await action(); } catch { valueStatus.textContent = '复制失败，请选中内容手动复制。'; } };
         }
     }
 
     async function add(defaultKey = SECRET_KEYS.CUSTOM, allowedKeys = MANAGED_SECRET_KEYS) {
+        if (disposed) return null;
         const root = element('div', { class: 'cw-dialog cw-editor cw-secret-editor' });
         const category = element('select', { class: 'text_pole' }, allowedKeys.map(key => new Option(secretName(key), key)));
         category.value = defaultKey;
@@ -140,7 +166,7 @@ export function createSecretManager(runtime, onError = showError) {
                 const account = key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT;
                 if (account) validateServiceAccountJson(value.value);
                 saving = true;
-                category.disabled = label.disabled = value.disabled = save.disabled = true;
+                category.disabled = label.disabled = value.disabled = true;
                 status.classList.remove('cw-important-note');
                 status.textContent = account ? '格式校验通过，正在保存 JSON…' : '正在保存密钥…';
                 updateFields();
@@ -152,13 +178,12 @@ export function createSecretManager(runtime, onError = showError) {
             } catch (error) {
                 status.textContent = error?.message || '密钥未能保存，请重试。';
                 status.classList.add('cw-important-note');
-                onError(error);
             } finally {
                 saving = false;
-                category.disabled = label.disabled = value.disabled = save.disabled = false;
+                category.disabled = label.disabled = value.disabled = false;
                 updateFields();
             }
-        }, '', { textOnly: true });
+        }, '', { textOnly: true, autoDisable: false });
         function updateFields() {
             const account = category.value === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT;
             valueField.querySelector('span').textContent = account ? 'Service Account JSON' : '密钥';
@@ -166,18 +191,19 @@ export function createSecretManager(runtime, onError = showError) {
             save.textContent = save.title = action;
             save.setAttribute('aria-label', action);
             save.setAttribute('aria-busy', String(saving));
+            save.disabled = saving || !label.value.trim() || !value.value.trim() || !allowedKeys.includes(category.value);
             value.rows = account ? 8 : 3;
             value.placeholder = account ? '粘贴完整的服务账号 JSON' : '输入 API 密钥';
             note.textContent = account ? '保存前检查 JSON 格式、账号类型、必填字段和私钥格式。账号是否可用，请选择后检查连接。' : '';
             note.hidden = !account;
         }
         category.addEventListener('change', () => { status.textContent = ''; updateFields(); });
-        value.addEventListener('input', () => { status.textContent = ''; });
-        label.addEventListener('input', () => { status.textContent = ''; });
+        for (const input of [value, label]) input.addEventListener('input', () => { status.textContent = ''; updateFields(); });
         root.append(element('h3', { text: '新增密钥' }), element('div', { class: 'cw-fields' }, [field('所属服务', category), field('名称', label), valueField]), note, status,
             element('div', { class: 'cw-footer' }, [save]));
         updateFields();
         await dialog(root, { okButton: '取消', onClosing: () => !saving || Boolean(created) });
+        if (created && !disposed) notify('已添加密钥。');
         return created;
     }
 
@@ -190,7 +216,7 @@ export function createSecretManager(runtime, onError = showError) {
         const hiddenSelectionNote = element('div', { class: 'cw-note cw-hidden-selection-note', hidden: true });
         const browseCount = element('span', { class: 'cw-note' });
         const selection = createSecretSelection();
-        const state = { stop: false, busy: true, scanning: false, merging: false, closed: false, multi: false, controller: null };
+        const state = { stop: false, busy: true, scanning: false, merging: false, deleting: false, closed: false, multi: false, controller: null };
         let loading = true;
         sessions.add(state);
         let query = '';
@@ -198,9 +224,9 @@ export function createSecretManager(runtime, onError = showError) {
         let referenceIndex = new Map();
         let connectingToken = null;
         const duplicateNotes = new Map();
-        const duplicateText = element('span', { class: 'cw-note cw-dedup-count' });
+        const duplicateSummary = element('div', { class: 'cw-note cw-dedup-summary', hidden: true });
         const cancelled = () => state.stop || state.closed || disposed;
-        function discardDuplicates() { duplicateGroups = []; duplicateNotes.clear(); duplicateSummary.hidden = true; }
+        function discardDuplicates() { duplicateGroups = []; duplicateNotes.clear(); }
         const category = element('select', { class: 'text_pole', 'aria-label': '筛选密钥服务' }, [new Option('所有服务', ''), ...allowedKeys.map(key => new Option(secretName(key), key))]);
         category.value = allowedKeys.includes(defaultKey) ? defaultKey : '';
         const referencesFilter = element('select', { class: 'text_pole cw-reference-filter', 'aria-label': '筛选方案引用' }, [new Option('全部引用', ''), new Option('已被方案引用', 'referenced'), new Option('未被方案引用', 'unreferenced')]);
@@ -250,7 +276,9 @@ export function createSecretManager(runtime, onError = showError) {
             setMulti(false);
             if (!state.multi) multiToggle.focus({ preventScroll: true });
         }, 'cw-bulk-footer-action');
-        const addKey = button('新增密钥', guarded(async () => { await add(category.value || allowedKeys[0], allowedKeys); discardDuplicates(); render(); }));
+        const addKey = button('新增密钥', guarded(async () => {
+            if (await add(category.value || allowedKeys[0], allowedKeys)) { discardDuplicates(); render(); }
+        }));
         async function renameByProfile(entries) {
             if (state.busy) return;
             state.busy = true; state.stop = false; updateControls();
@@ -265,7 +293,7 @@ export function createSecretManager(runtime, onError = showError) {
                     const suggestion = secretPresentation(entry, index.get(tokenFor(entry)) ?? []);
                     return suggestion.canRename ? [{ ...entry, name: suggestion.targetName, profileId: suggestion.targetProfileId }] : [];
                 });
-                if (!plan.length) { progress.textContent = '没有需要重命名的独占密钥；共用密钥可通过“改名”自行命名。'; return; }
+                if (!plan.length) { progress.textContent = '没有需要按方案名重命名的密钥；如需手动改名，请打开“编辑”。'; return; }
                 const preview = element('div', { class: 'cw-dedup-confirm' }, [
                     element('h3', { text: '按方案名重命名' }),
                     element('p', { text: `将${state.multi ? '所选密钥' : '当前筛选结果'}中的 ${plan.length} 把仅被一个方案引用的密钥改为对应方案名称。` }),
@@ -298,8 +326,15 @@ export function createSecretManager(runtime, onError = showError) {
         }
         const bulkRename = button('按方案名批量重命名', guarded(() => renameByProfile(state.multi
             ? rows().filter(entry => selection.has(tokenFor(entry))) : filtered())), 'cw-bulk-rename');
+        function dismissDuplicateReview() {
+            discardDuplicates();
+            progress.textContent = '已退出查重结果，未合并密钥。';
+            render();
+            scanDuplicates.focus({ preventScroll: true });
+        }
+        const dismissDuplicates = button('取消', dismissDuplicateReview, 'cw-dedup-action', { textOnly: true });
+        dismissDuplicates.title = '退出查重结果';
         const stopScan = button('停止识别', () => { state.stop = true; state.controller?.abort(); });
-        stopScan.hidden = true;
         const scanDuplicates = button('识别重复密钥', guarded(async () => {
             state.busy = true; state.scanning = true; state.stop = false;
             state.controller = new AbortController();
@@ -321,24 +356,30 @@ export function createSecretManager(runtime, onError = showError) {
                 const duplicates = duplicateGroups.flatMap(group => group.duplicates);
                 referenceIndex = indexSecretReferences(runtime.profiles(), sourceKey);
                 const references = new Set(duplicates.flatMap(entry => (referenceIndex.get(tokenFor(entry)) ?? []).map(profile => profile.id)));
-                duplicateText.textContent = `${duplicateGroups.length} 组重复 · 可合并 ${duplicates.length} 把 · ${references.size} 个方案自动改绑`;
-                duplicateSummary.hidden = !duplicates.length;
+                duplicateSummary.textContent = `${duplicateGroups.length} 组重复 · 可合并 ${duplicates.length} 把 · ${references.size} 个方案自动改绑`;
                 progress.textContent = duplicates.length ? '已核对全部服务；仅合并同一服务下完整值相同的密钥，优先保留当前启用项。' : '未发现同一服务下完整值相同的重复密钥。';
             } catch (error) {
                 discardDuplicates();
                 if (!cancelled()) {
-                    progress.textContent = error.message; throw error;
+                    progress.textContent = error.message;
                 }
             } finally {
                 if (state.stop && !state.closed && !disposed) progress.textContent = '已停止识别，可重新识别。';
                 state.controller = null; state.busy = false; state.scanning = false; render();
             }
         }));
-        const mergeDuplicates = button('合并重复密钥', guarded(async () => {
-            if (state.merging) { state.stop = true; state.controller?.abort(); return; }
+        function stopMerge() {
+            if (state.stop) return;
+            state.stop = true;
+            state.controller?.abort();
+            progress.textContent = '正在中止合并，等待当前操作结束…';
+            updateControls();
+        }
+        const mergeDuplicates = button('合并', guarded(async () => {
+            if (state.merging) { stopMerge(); return; }
             if (!duplicateGroups.length || state.busy) return;
             const groups = structuredClone(duplicateGroups);
-            state.busy = true; state.merging = true; state.stop = false; updateControls();
+            state.busy = true; state.stop = false; updateControls();
             const affected = new Set();
             try {
                 await readSecretState();
@@ -354,6 +395,7 @@ export function createSecretManager(runtime, onError = showError) {
                     element('p', { text: '方案的 API 地址授权会保留。密钥删除后无法撤销；核对或保存失败的项会保留。' }),
                 ]);
                 if (await callGenericPopup(confirmation, POPUP_TYPE.CONFIRM, '', themedPopupOptions({ wide: true, okButton: '合并', cancelButton: '取消' })) !== POPUP_RESULT.AFFIRMATIVE || cancelled()) return;
+                state.merging = true;
                 updateControls();
                 const refreshMergeVault = async keys => {
                     const previous = secret_state;
@@ -414,19 +456,32 @@ export function createSecretManager(runtime, onError = showError) {
                 discardDuplicates();
                 progress.textContent = `已合并删除 ${result.deleted} 把重复密钥，${result.migrated} 个方案改绑` + (result.failed ? `，${result.failed} 把未能确认合并` : '')
                     + (result.unconfirmed ? `，${result.unconfirmed} 把已尝试删除，结果待确认` : '')
-                    + (result.retained ? `，${result.retained} 把因状态变化保留` : '') + (result.stopped ? '，已停止' : '');
+                    + (result.retained ? `，${result.retained} 把因状态变化保留` : '') + (result.stopped ? (state.stop ? '，已中止' : '，已停止') : '');
                 if (result.interruption) {
                     const reason = { timeout: '密钥核对请求超时', network: '与酒馆的连接已中断', confirmation: '无法刷新密钥列表' };
                     progress.textContent += `。${reason[result.interruption]}，请恢复连接后重新识别剩余重复项。`;
                 }
                 if (result.errors.some(error => error.phase === 'references')) progress.textContent += '。方案或连接改绑未确认保存，请检查连接后重试。';
+            } catch (error) {
+                if (!cancelled()) throw error;
             } finally {
+                const wasMerging = state.merging;
+                if (wasMerging && state.stop && duplicateGroups.length) {
+                    discardDuplicates();
+                    progress.textContent = '已中止合并，可重新识别。';
+                }
                 state.merging = false; state.busy = false; state.controller = null;
-                for (const key of affected) await eventSource.emit(event_types.SECRET_DELETED, key);
-                render();
+                try {
+                    for (const key of affected) await eventSource.emit(event_types.SECRET_DELETED, key);
+                } finally {
+                    render();
+                    if (wasMerging && !state.closed && !disposed) {
+                        const nextControl = duplicateGroups.length ? mergeDuplicates : state.multi ? cancelMulti : root.closest('dialog')?.querySelector('.popup-button-ok');
+                        nextControl?.focus({ preventScroll: true });
+                    }
+                }
             }
-        }), '', { autoDisable: false });
-        const duplicateSummary = element('div', { class: 'cw-dedup-summary', hidden: true }, [duplicateText, mergeDuplicates]);
+        }), 'cw-dedup-action', { textOnly: true, autoDisable: false });
         let nonePending = false;
         const noKey = onNone ? button('不使用密钥', guarded(async () => {
             nonePending = true;
@@ -436,9 +491,14 @@ export function createSecretManager(runtime, onError = showError) {
                 progress.textContent = result?.message ?? (isNone() ? '当前连接不发送密钥' : '已取消不使用密钥，请选择密钥');
             } finally { nonePending = false; updateControls(); }
         })) : null;
-        const stop = button('停止删除', () => { state.stop = true; });
-        stop.hidden = true;
+        function stopBulkDelete() {
+            if (state.stop) return;
+            state.stop = true;
+            progress.textContent = '正在中止删除，等待当前操作结束…';
+            updateControls();
+        }
         const bulkDelete = button('删除', guarded(async () => {
+            if (state.deleting) { stopBulkDelete(); return; }
             if (!state.multi || state.busy) return;
             state.busy = true; state.stop = false;
             updateControls();
@@ -466,7 +526,11 @@ export function createSecretManager(runtime, onError = showError) {
                     + (defaultCount ? ` 包含 ${defaultCount} 把服务默认密钥，删除后该服务可能改用其他密钥。` : '')
                     + (hidden ? ` 其中 ${hidden} 把不在当前筛选结果中。` : '');
                 if (!await Popup.show.confirm('删除密钥', message, themedPopupOptions()) || cancelled()) return;
-                confirmed = true; discardDuplicates(); stop.hidden = false; updateControls();
+                confirmed = state.deleting = true;
+                discardDuplicates();
+                progress.textContent = '正在核对待删除的密钥…';
+                updateControls();
+                bulkDelete.focus({ preventScroll: true });
                 await readSecretState();
                 for (const entry of selected) {
                     if (cancelled()) break;
@@ -495,13 +559,16 @@ export function createSecretManager(runtime, onError = showError) {
                     }
                     for (const key of affected) await eventSource.emit(event_types.SECRET_DELETED, key);
                 } finally {
-                    state.busy = false; stop.hidden = true;
+                    state.deleting = state.busy = false;
                     if (confirmed) progress.textContent = `已删除 ${completed} 把` + (failed ? `，${failed} 把失败，可重试` : '')
-                        + (retained ? `，${retained} 把因引用或使用状态变化保留，请重新核对` : '') + (state.stop ? '，已停止' : '');
+                        + (retained ? `，${retained} 把因引用或使用状态变化保留，请重新核对` : '') + (state.stop ? '，已中止' : '');
                     render();
+                    if (confirmed && !state.closed && !disposed) {
+                        (bulkDelete.disabled ? cancelMulti : bulkDelete).focus({ preventScroll: true });
+                    }
                 }
             }
-        }), 'cw-bulk-footer-action', { textOnly: true });
+        }), 'cw-bulk-footer-action', { textOnly: true, autoDisable: false });
         const scroller = continuousList(list, entry => {
                 const token = tokenFor(entry);
                 const checkbox = element('input', { type: 'checkbox', value: token, hidden: !state.multi, checked: selection.has(token), disabled: state.busy, 'aria-label': '选择 ' + (entry.label || '未命名密钥'), onchange: () => {
@@ -559,24 +626,37 @@ export function createSecretManager(runtime, onError = showError) {
             browseCount.textContent = `符合当前范围 ${matches.length} 把`;
             browseCount.hidden = state.multi;
             bulkControls.hidden = !state.multi;
-            root.closest('dialog')?.classList.toggle('cw-bulk-mode', state.multi);
+            const popup = root.closest('dialog');
+            const hasDuplicates = duplicateGroups.length > 0;
+            const inDedupMode = hasDuplicates || state.merging;
+            popup?.classList.toggle('cw-bulk-mode', state.multi);
+            popup?.classList.toggle('cw-dedup-mode', inDedupMode);
             multiToggle.title = state.multi ? '退出多选' : '多选';
             multiToggle.setAttribute('aria-label', multiToggle.title);
             multiToggle.setAttribute('aria-pressed', String(state.multi));
             multiToggle.classList.toggle('active', state.multi);
             multiToggle.disabled = state.busy;
-            bulkDelete.disabled = state.busy || !selected;
+            bulkDelete.disabled = state.deleting ? state.stop : state.busy || !selected;
+            const deleteLabel = state.deleting ? '中止' : '删除';
+            if (bulkDelete.textContent !== deleteLabel) bulkDelete.textContent = deleteLabel;
+            bulkDelete.setAttribute('aria-label', deleteLabel);
+            bulkDelete.title = state.deleting ? '中止删除' : '删除';
             bulkRename.disabled = state.busy || !selection.canRename(state.multi);
             bulkRename.title = state.multi ? '按方案名批量重命名所选密钥（包含筛选隐藏的已选项）' : '按方案名批量重命名当前筛选结果';
+            cancelMulti.hidden = state.deleting;
             cancelMulti.disabled = state.busy;
             addKey.disabled = scanDuplicates.disabled = search.disabled = category.disabled = referencesFilter.disabled = state.busy;
             usageControls.setDisabled(state.busy);
             stopScan.hidden = !state.scanning;
-            const stoppingMerge = state.merging;
-            mergeDuplicates.disabled = !stoppingMerge && (state.busy || !duplicateGroups.length);
-            mergeDuplicates.title = stoppingMerge ? '停止合并' : '合并重复密钥';
-            mergeDuplicates.setAttribute('aria-label', mergeDuplicates.title);
-            mergeDuplicates.querySelector('i').className = 'fa-solid ' + (stoppingMerge ? 'fa-pause' : 'fa-object-group');
+            duplicateSummary.hidden = !hasDuplicates;
+            dismissDuplicates.hidden = !hasDuplicates || state.merging;
+            dismissDuplicates.disabled = state.busy;
+            mergeDuplicates.hidden = !inDedupMode;
+            mergeDuplicates.disabled = state.merging ? state.stop : state.busy || !hasDuplicates;
+            const mergeLabel = state.merging ? '中止' : '合并';
+            if (mergeDuplicates.textContent !== mergeLabel) mergeDuplicates.textContent = mergeLabel;
+            mergeDuplicates.setAttribute('aria-label', mergeLabel);
+            mergeDuplicates.title = state.merging ? '中止合并' : '合并重复密钥';
             if (noKey) {
                 const enabled = Boolean(isNone());
                 noKey.disabled = state.busy || nonePending;
@@ -616,9 +696,8 @@ export function createSecretManager(runtime, onError = showError) {
         }
 
         root.addEventListener('cw-action-settled', updateControls);
-        bulkDelete.addEventListener('cw-action-settled', updateControls);
-        const bulkControls = element('div', { class: 'cw-bulk', hidden: true }, [selectAll, count, stop]);
-        const footer = element('div', { class: 'cw-footer' }, [bulkDelete, cancelMulti]);
+        const bulkControls = element('div', { class: 'cw-bulk', hidden: true }, [selectAll, count]);
+        const footer = element('div', { class: 'cw-footer' }, [bulkDelete, cancelMulti, dismissDuplicates, mergeDuplicates]);
         root.append(element('div', { class: 'cw-header' }, [element('h3', { text: title }), browseCount, element('div', { class: 'cw-row-actions' }, [...(noKey ? [noKey] : []), scanDuplicates, stopScan, bulkRename, multiToggle, addKey])]),
             element('div', { class: 'cw-search-row' }, [search, category]),
             element('div', { class: 'cw-search-row cw-management-filters' }, [referencesFilter, usageControls.sortButton]),
@@ -630,7 +709,16 @@ export function createSecretManager(runtime, onError = showError) {
         for (const type of stateEvents) eventSource.on(type, updateNoneState);
         const unsubscribeUsage = runtime.usage?.subscribe(updateNoneState);
         try {
-            const closed = dialog(root);
+            const closed = dialog(root, { onClosing: () => {
+                if (disposed || state.closed) return true;
+                if (state.merging) { stopMerge(); return false; }
+                if (state.deleting) { stopBulkDelete(); return false; }
+                if (duplicateGroups.length) {
+                    if (!state.busy) dismissDuplicateReview();
+                    return false;
+                }
+                return true;
+            } });
             void readSecretState().then(() => {
                 if (state.closed || disposed) return;
                 loading = state.busy = false;
@@ -639,7 +727,7 @@ export function createSecretManager(runtime, onError = showError) {
             }).catch(error => {
                 if (state.closed || disposed) return;
                 progress.textContent = '密钥列表加载失败，请关闭后重试。';
-                onError(error);
+                if (error?.message) progress.textContent += ` ${error.message}`;
             });
             await closed;
         } finally {

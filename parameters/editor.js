@@ -1,5 +1,5 @@
 import { Popup } from '../../../../popup.js';
-import { element, button, dialog, field, showError, themedPopupOptions } from '../ui/common.js';
+import { element, button, dialog, field, notify, showError, themedPopupOptions } from '../ui/common.js';
 import { installSearchableSelects } from '../ui/select.js';
 
 const FIELDS = [
@@ -55,7 +55,7 @@ export function createParameterPresetControls({ store, readFields, writeFields, 
         if (editorPromise) return editorPromise;
         const version = contextVersion;
         editorPromise = editParameters({ store, selectedId: asCustom ? null : selectedPresetId, initialFields: parameterFields(readFields()),
-            canApply: () => !stopped && version === contextVersion, apply: writeFields, onError });
+            canApply: () => !stopped && version === contextVersion, apply: writeFields, nativeControl, onError });
         try {
             const result = await editorPromise;
             if (result && !stopped && version === contextVersion) selectedPresetId = result.presetId;
@@ -91,7 +91,7 @@ export function createParameterPresetControls({ store, readFields, writeFields, 
     } };
 }
 
-async function editParameters({ store, selectedId, initialFields, canApply, apply, onError }) {
+async function editParameters({ store, selectedId, initialFields, canApply, apply, nativeControl, onError }) {
     const root = element('div', { class: 'cw-dialog cw-editor cw-parameter-preset-editor' });
     const controls = element('div', { class: 'cw-fields' });
     const saved = element('select', { class: 'text_pole', 'aria-label': '编辑附加参数预设' });
@@ -110,7 +110,6 @@ async function editParameters({ store, selectedId, initialFields, canApply, appl
     const report = error => {
         status.textContent = error?.message || '附加参数未能保存，请重试。';
         status.classList.add('cw-important-note');
-        try { onError(error); } catch {}
     };
     const assertContext = () => {
         if (!canApply()) throw new Error('连接已切换，请关闭后重新打开附加参数编辑。');
@@ -120,6 +119,15 @@ async function editParameters({ store, selectedId, initialFields, canApply, appl
         if (editingId && !presets.some(preset => preset.id === editingId)) editingId = null;
         updatePresetOptions(saved, presets, [['当前参数（自定义）', 'current']]);
         saved.value = editingId ? 'preset:' + editingId : 'current';
+        updateActions();
+    }
+    const readDraft = () => Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]));
+    function updateActions() {
+        const preset = store.get(editingId), nameValue = name.value.trim(), fields = readDraft();
+        const presetChanged = nameValue && (!preset || nameValue !== preset.name || !sameFields(fields, preset.fields));
+        const selectionChanged = Boolean(nameValue && preset && preset.id !== selected?.id);
+        saveButton.disabled = busy || !(presetChanged || selectionChanged || !sameFields(fields, initialFields));
+        saveAs.disabled = busy || !nameValue || nameValue === preset?.name;
         remove.disabled = busy || !editingId;
     }
     async function act(action) {
@@ -139,13 +147,15 @@ async function editParameters({ store, selectedId, initialFields, canApply, appl
     async function save(asNew) {
         await act(async () => {
             assertContext();
-            const fields = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]));
+            const fields = readDraft();
             const values = store.validate ? store.validate(fields) : parameterFields(fields);
             const presetName = name.value.trim();
             if (asNew && !presetName) throw new Error('请输入新的附加参数预设名称。');
             let preset = null;
             if (asNew || presetName) {
-                preset = await store.save({ ...(!asNew && editingId ? { id: editingId } : {}), name: presetName, fields: values });
+                const existing = asNew ? null : store.get(editingId);
+                preset = existing?.name === presetName && sameFields(existing.fields, values) ? existing
+                    : await store.save({ ...(!asNew && editingId ? { id: editingId } : {}), name: presetName, fields: values });
                 editingId = preset.id;
             }
             assertContext();
@@ -156,8 +166,8 @@ async function editParameters({ store, selectedId, initialFields, canApply, appl
             if (close) { close.disabled = false; close.click(); }
         });
     }
-    const saveAs = button('另存为预设', () => save(true), '', { textOnly: true });
-    const saveButton = button('保存', () => save(false), '', { textOnly: true });
+    const saveAs = button('另存为预设', () => save(true), '', { textOnly: true, autoDisable: false });
+    const saveButton = button('保存', () => save(false), '', { textOnly: true, autoDisable: false });
     const remove = button('删除预设', () => act(async () => {
         assertContext();
         const preset = store.get(editingId);
@@ -169,7 +179,7 @@ async function editParameters({ store, selectedId, initialFields, canApply, appl
         name.value = '';
         status.textContent = '已删除预设，当前参数保留。';
         status.classList.remove('cw-important-note');
-    }), '', { textOnly: true });
+    }), '', { textOnly: true, autoDisable: false });
     saved.addEventListener('change', () => {
         const preset = saved.value.startsWith('preset:') ? store.get(saved.value.slice(7)) : null;
         editingId = preset?.id ?? null;
@@ -179,14 +189,20 @@ async function editParameters({ store, selectedId, initialFields, canApply, appl
         status.textContent = '';
         renderOptions();
     });
+    controls.addEventListener('input', () => { status.textContent = ''; updateActions(); });
     controls.prepend(element('div', { class: 'cw-parameter-preset-meta' }, [field('预设', saved), field('预设名称', name)]));
     root.append(element('h3', { text: '编辑附加参数' }),
-        element('p', { class: 'cw-note', text: '保存后应用于当前连接；预设修改不会改变其他连接方案已保存的参数。' }),
+        element('p', { class: 'cw-note', text: nativeControl ? '保存后应用于当前连接；预设修改不会改变已保存的连接方案。'
+            : '参数会填入当前方案，保存方案后生效；其他方案已保存的参数不受影响。' }),
         controls, status, element('div', { class: 'cw-footer' }, [saveAs, saveButton, remove]));
     const unsubscribe = store.subscribe(renderOptions);
     renderOptions();
     const removePicker = installSearchableSelects({ root, selectors: ['select'], autoGroup: true, replaceExisting: true, onError });
     try { await dialog(root, { onClosing: () => !busy || finished }); }
     finally { unsubscribe?.(); removePicker(); }
+    if (result) {
+        if (nativeControl) notify(result.presetId ? '附加参数预设已应用。' : '附加参数已应用。');
+        else notify('参数已更新，保存方案后生效。');
+    }
     return result;
 }

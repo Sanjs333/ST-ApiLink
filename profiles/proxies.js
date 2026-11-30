@@ -1,9 +1,9 @@
 import { proxies, selected_proxy } from '../../../../openai.js';
 import { Popup } from '../../../../popup.js';
-import { element, button, dialog, showError, themedPopupOptions } from '../ui/common.js';
+import { element, button, dialog, themedPopupOptions } from '../ui/common.js';
 
 /** Manage the native proxy presets without maintaining a second store or switching while browsing. */
-export async function manageProxyPresets({ onChange = () => {}, onError = showError } = {}) {
+export async function manageProxyPresets({ onChange = () => {} } = {}) {
     const root = element('div', { class: 'cw-dialog cw-editor cw-proxy-manager' });
     const controls = element('div', { class: 'cw-fields' });
     const status = element('span', { class: 'cw-field-note cw-note', role: 'status' });
@@ -23,7 +23,6 @@ export async function manageProxyPresets({ onChange = () => {}, onError = showEr
     }
     function report(error) {
         setStatus(error?.message || '代理预设操作失败，请重试。', true);
-        try { onError(error); } catch { /* Reporting must not break the dialog. */ }
     }
     function nativeControl(id) {
         const control = document.getElementById(id);
@@ -38,7 +37,7 @@ export async function manageProxyPresets({ onChange = () => {}, onError = showEr
         name.value = editing?.name ?? '';
         url.value = editing?.url ?? '';
         password.value = editing?.password ?? '';
-        remove.disabled = !editing;
+        updateActions();
     }
     saved.addEventListener('change', () => {
         editing = saved.value === 'new' ? null : proxies[Number(saved.value)] ?? null;
@@ -54,7 +53,7 @@ export async function manageProxyPresets({ onChange = () => {}, onError = showEr
     }, '', { textOnly: true });
     const save = button('保存', async () => {
         try {
-            const values = { name: name.value.trim(), url: url.value.trim(), password: password.value };
+            const values = readDraft();
             if (!values.name) throw new Error('请填写代理预设名称。');
             if (values.password && !values.url) throw new Error('请填写代理地址后再设置代理密码。');
             if (values.url) {
@@ -103,7 +102,16 @@ export async function manageProxyPresets({ onChange = () => {}, onError = showEr
             setStatus('已删除。');
         } catch (error) { report(error); }
     }, '', { textOnly: true });
-    root.addEventListener('cw-action-settled', () => { remove.disabled = !editing; });
+    const readDraft = () => ({ name: name.value.trim(), url: url.value.trim(), password: password.value });
+    function updateActions() {
+        const values = readDraft();
+        save.disabled = !values.name || Boolean(editing && values.name === editing.name?.trim()
+            && values.url === (editing.url ?? '').trim() && values.password === (editing.password ?? ''));
+        remove.disabled = !editing;
+    }
+    controls.addEventListener('input', () => { setStatus(''); updateActions(); });
+    // dialog() moves these actions out of root, so listen on the buttons themselves.
+    for (const action of [save, remove]) action.addEventListener('cw-action-settled', updateActions);
     root.append(element('div', { class: 'cw-field-heading' }, [
         element('h3', { class: 'cw-field-title', text: '管理代理预设' }),
         element('span', { class: 'cw-field-note cw-note cw-important-note', text: '保存代理预设会同步当前连接。' }),

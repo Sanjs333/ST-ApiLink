@@ -85,7 +85,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
     let modelController = null, modelRevision = 0, modelContext = '';
     const modelApprovals = new Set();
     let modelPicker = null;
-    let deleting = false, saving = false, detachingBinding = false;
+    let deleting = false, saving = false, detachingBinding = false, finished = false, initialForm;
     function bindingSelect(key, unbound, names) {
         const selected = !(Array.isArray(original.exclude) && original.exclude.includes(key)) && typeof original[key] === 'string' ? original[key] : '';
         const available = [...new Set(Array.isArray(names) ? names.filter(name => typeof name === 'string' && name) : [])];
@@ -123,14 +123,16 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
             else await runtime.detachOptionalBinding(profile, key);
             delete original[key];
             original.exclude = [...new Set([...(Array.isArray(original.exclude) ? original.exclude : []), key])];
+            initialForm[key] = '';
             clearDraft();
             status.textContent = key === 'preset' ? '已解除预设绑定。' : '已解除推理模板绑定。';
-        } catch (error) { status.textContent = error.message; onError(error); }
+        } catch (error) { status.textContent = error.message; }
         finally {
             for (const [control, disabled] of states) control.disabled = disabled;
             detachingBinding = false;
             refreshModelLoading();
             refreshBindingButtons();
+            refreshSaveState();
         }
     }
     function bindingField(key, label, select, note, actionLabel) {
@@ -251,7 +253,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
     const proxyField = field('反向代理（可选）', element('div', { class: 'cw-proxy-input' }, [proxy,
         button('编辑反向代理', async () => {
             try {
-                await manageProxyPresets({ onError, onChange: selectedName => {
+                await manageProxyPresets({ onChange: selectedName => {
                     refreshProxyOptions(selectedName === null ? proxy.value : 'preset:' + selectedName);
                     refreshProxyNote(); refreshModelContext();
                 } });
@@ -313,6 +315,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         return entries;
     }
     function refreshModelContext() {
+        refreshSaveState();
         const next = modelContextValue();
         if (next === modelContext) return;
         modelContext = next; modelRevision++;
@@ -429,13 +432,36 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         if (binding && binding.key !== sourceKey('vertexai', { vertexai_auth_mode: vertexMode.value })) binding = null;
         renderKey();
     });
-    controls.addEventListener('input', event => { if (event.target !== model) refreshModelContext(); });
-    controls.addEventListener('change', event => { if (event.target !== model) refreshModelContext(); });
-    root.addEventListener('cw-action-settled', () => { refreshModelLoading(); refreshBindingButtons(); });
+    function formState() {
+        const selected = source.value;
+        return {
+            name: name.value.trim(), model: model.value.trim(), source: selected, proxy: proxy.value,
+            preset: presetBinding.value, 'reasoning-template': reasoningBinding.value,
+            key: binding && [binding.key, binding.id],
+            fields: selected === 'custom' ? [endpoint.value.trim(), Boolean(explicitlyNoKey), ...Object.values(customParameters)]
+                : selected === 'vertexai' ? [vertexMode.value, region.value.trim(), project.value.trim()]
+                    : Object.values(selected === 'azure_openai' ? azureFields : discoveryFields[selected] ?? {}).map(input => input.value.trim()),
+        };
+    }
+    function refreshSaveState() {
+        if (!initialForm) return;
+        const changed = JSON.stringify(formState()) !== JSON.stringify(initialForm);
+        save.disabled = saving || deleting || detachingBinding || !name.value.trim() || creating && !model.value.trim() || !creating && !changed;
+    }
+    const onFormChange = event => {
+        if (!saving && !deleting && !detachingBinding) status.textContent = '';
+        if (event.target === model) refreshSaveState();
+        else refreshModelContext();
+    };
+    controls.addEventListener('input', onFormChange);
+    controls.addEventListener('change', onFormChange);
+    root.addEventListener('cw-action-settled', () => { refreshModelLoading(); refreshBindingButtons(); refreshSaveState(); });
 
     const save = button('保存', async () => {
-        if (deleting || detachingBinding) return;
+        if (save.disabled) return;
         saving = true;
+        refreshSaveState();
+        status.textContent = '正在保存方案…';
         remove.disabled = true;
         const controlStates = [...controls.querySelectorAll('input, select, textarea, button')].map(control => [control, control.disabled]);
         for (const [control] of controlStates) control.disabled = true;
@@ -458,7 +484,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
             if (creating && (!updated.model || updated.model.length > 512 || /[\u0000-\u001f\u007f]/.test(updated.model))) throw new Error('请输入有效的模型 ID（最多 512 个字符）。');
             let selectedProxy;
             try { selectedProxy = resolveProfileProxy(proxy.value, proxies); }
-            catch (error) { setProxyNote(error.message, true); return; }
+            catch (error) { setProxyNote(error.message, true); status.textContent = ''; return; }
             const fields = { ...original[PROFILE_FIELD]?.fields };
             if (selectedSource === 'custom') {
                 Object.assign(fields, { custom_url: endpoint.value.trim(), custom_model: updated.model, custom_prompt_post_processing: initialFields.custom_prompt_post_processing ?? profile['prompt-post-processing'] ?? '' }, customParameters);
@@ -468,7 +494,10 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                 const credential = binding ? approvedCredential(binding.key, binding.id, fields.custom_url) : { mode: 'none' };
                 const previousCredential = original['custom-connection']?.credential;
                 const previouslyApproved = previousCredential?.mode === 'reference' && previousCredential.key === binding?.key && previousCredential.id === binding?.id && previousCredential.endpoint === credential.endpoint;
-                if (binding && credential.endpoint.startsWith('http:') && !previouslyApproved && !modelApprovals.has(JSON.stringify(credential)) && !await Popup.show.confirm('确认向此 HTTP 地址发送密钥？', '请确认这是你信任的本机或局域网 API 地址。', themedPopupOptions())) return;
+                if (binding && credential.endpoint.startsWith('http:') && !previouslyApproved && !modelApprovals.has(JSON.stringify(credential)) && !await Popup.show.confirm('确认向此 HTTP 地址发送密钥？', '请确认这是你信任的本机或局域网 API 地址。', themedPopupOptions())) {
+                    status.textContent = '';
+                    return;
+                }
                 if (inputState() !== savingState) throw new Error('方案内容已变更，请重新保存。');
                 updated['custom-connection'] = assertCustomCompatibility(editedCustomSnapshot(updated, fields, credential));
                 updated['api-url'] = fields.custom_url;
@@ -493,21 +522,22 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                 const current = runtime.selected();
                 if (current?.id === profile.id) await runtime.select(current, { skipUnsavedCheck: true });
             }
-            onSaved?.(created ?? profile);
+            finished = true;
             root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
-        } catch (error) { status.textContent = error.message; onError(error); }
+        } catch (error) { status.textContent = error.message; }
         finally {
             for (const [control, disabled] of controlStates) control.disabled = disabled;
             saving = false;
             remove.disabled = typeof onDelete !== 'function';
             refreshModelLoading();
             refreshBindingButtons();
+            refreshSaveState();
         }
-    }, '', { textOnly: true });
+    }, '', { textOnly: true, autoDisable: false });
     const remove = button('删除该方案', async () => {
-        if (typeof onDelete !== 'function' || save.disabled || detachingBinding) return;
+        if (typeof onDelete !== 'function' || saving || detachingBinding) return;
         deleting = true;
-        save.disabled = true;
+        refreshSaveState();
         if (modelController) {
             modelController.abort();
             setModelStatus('拉取已取消，可重新拉取。');
@@ -516,8 +546,8 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         refreshBindingButtons();
         try {
             if (await onDelete(profile)) root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
-        } catch (error) { status.textContent = error.message; onError(error); }
-        finally { deleting = false; save.disabled = false; refreshModelLoading(); refreshBindingButtons(); }
+        } catch (error) { status.textContent = error.message; }
+        finally { deleting = false; refreshSaveState(); refreshModelLoading(); refreshBindingButtons(); }
     }, 'cw-delete-profile-action', { textOnly: true });
     remove.disabled = typeof onDelete !== 'function';
     root.append(element('h3', { text: creating ? '新建连接方案' : '编辑连接方案' }), controls, element('div', { class: 'cw-footer' }, [...(creating ? [] : [remove]), save]), status);
@@ -525,9 +555,12 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         endpointField, azureContainer, vertexFields, ...Object.values(discoveryContainers),
         modelField, keyRow, proxyField, optionalBindings, customContainer);
     refreshSource();
+    initialForm = formState();
+    refreshSaveState();
     refreshBindingButtons();
-    const editor = dialog(root);
+    const editor = dialog(root, { onClosing: () => (!saving && !detachingBinding) || finished });
     const removeSelects = installSearchableSelects({ root, selectors: ['select'], autoGroup: true, replaceExisting: true, onError });
     try { await editor; } finally { removeSelects(); modelController?.abort(); modelPicker.cleanup(); parameterControls?.cleanup(); }
+    if (finished) onSaved?.(created ?? profile);
     return creating ? created : undefined;
 }
