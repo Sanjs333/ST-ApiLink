@@ -51,7 +51,7 @@ export function createProfile(options) {
     }, { ...options, creating: true, onDelete: null });
 }
 
-export async function editProfile(profile, { runtime, vault, models, parameterPresets = null, creating = false, onDelete = null, onError = showError }) {
+export async function editProfile(profile, { runtime, vault, models, parameterPresets = null, creating = false, onDelete = null, onSaved = null, onError = showError }) {
     let created = null;
     const original = structuredClone(profile);
     const root = element('div', { class: 'cw-dialog cw-editor cw-profile-editor' });
@@ -493,6 +493,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                 const current = runtime.selected();
                 if (current?.id === profile.id) await runtime.select(current, { skipUnsavedCheck: true });
             }
+            onSaved?.(created ?? profile);
             root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
         } catch (error) { status.textContent = error.message; onError(error); }
         finally {

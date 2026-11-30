@@ -167,7 +167,7 @@ export function continuousList(container, renderRow, { emptyText = '没有匹配
 export function createUsageControls({ kind, onChange }) {
     let oldestFirst = false;
     const profile = kind === 'profile';
-    const labels = profile ? ['最近加载优先', '久未加载优先'] : ['最近使用优先', '久未使用优先'];
+    const labels = ['最近使用优先', '久未使用优先'];
     const sortButton = button(labels[0], () => {
         oldestFirst = !oldestFirst;
         updateSort();
@@ -184,8 +184,8 @@ export function createUsageControls({ kind, onChange }) {
         class: 'text_pole cw-usage-filter',
         'aria-label': profile ? '筛选方案闲置时间' : '筛选密钥闲置时间',
         onchange: onChange,
-    }, [new Option('全部时间', '0'), new Option(profile ? '至少 30 天未加载' : '至少 30 天未使用', '30'),
-        new Option(profile ? '至少 90 天未加载' : '至少 90 天未使用', '90')]);
+    }, [new Option('全部时间', '0'), new Option('至少 30 天未使用', '30'),
+        new Option('至少 90 天未使用', '90')]);
     const filterRow = element('div', { class: 'cw-usage-filter-row', hidden: true }, [timeFilter]);
     updateSort();
     return {

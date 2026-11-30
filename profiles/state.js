@@ -1,7 +1,7 @@
 import { captureCustomFields, normalizeCustomEndpoint, validateCustomSnapshot, CUSTOM_CONNECTION_FIELDS } from '../compat/custom-connection.js';
 
 export const PROFILE_FIELD = 'connection-workbench';
-const EXTRA_FIELDS = {
+export const EXTRA_FIELDS = {
     custom: ['custom_url', 'custom_model', 'custom_include_body', 'custom_include_headers', 'custom_exclude_body', 'custom_prompt_post_processing'],
     vertexai: ['vertexai_auth_mode', 'vertexai_region', 'vertexai_express_project_id'],
     azure_openai: ['azure_base_url', 'azure_deployment_name', 'azure_api_version'],

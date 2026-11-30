@@ -34,6 +34,10 @@ export function buildProfileGroupRows(profiles, groups, { collapsed = new Set(),
 
 export { stableGroupValue };
 
+export function isGroupableProfile(profile) {
+    return profile?.mode === 'cc' && !profile['custom-connection']?.excluded && !(profile.exclude ?? []).includes('api');
+}
+
 function normalizeAddress(value) {
     if (typeof value !== 'string' || !value.trim()) return null;
     try {
@@ -63,7 +67,7 @@ export function profileAddress(profile, proxyPresets = []) {
         const preset = proxyPresets.find(entry => entry.name === proxy.name);
         const address = normalizeAddress(preset?.url);
         if (address) return { address };
-        if (!preset) return { address: null, sourceIfMissing: source };
+        if (!preset || String(preset.url ?? '').trim()) return { address: null, sourceIfMissing: source };
     }
     if (proxy.mode === 'inherit' && PROXY_AUTH_SOURCES.has(source)) return { inheritedAddress: true, source };
     if (source === 'vertexai') return { address: 'https://aiplatform.googleapis.com/v1' };
@@ -72,12 +76,36 @@ export function profileAddress(profile, proxyPresets = []) {
         ...(source === 'workers_ai' ? { account: fields.workers_ai_account_id ?? '' } : {}) };
 }
 
-export function sameProfileAddress(left, right, proxyPresets = []) {
-    const leftAddress = profileAddress(left, proxyPresets), rightAddress = profileAddress(right, proxyPresets);
+function equalProfileAddresses(leftAddress, rightAddress) {
     // Explicit URLs can be grouped across different API request formats.
-    if (Object.hasOwn(leftAddress, 'address') || Object.hasOwn(rightAddress, 'address')) return left?.mode === 'cc' && right?.mode === 'cc'
-        && Boolean(leftAddress.address && rightAddress.address && leftAddress.address === rightAddress.address);
-    return left?.mode === 'cc' && right?.mode === 'cc' && stableGroupValue(leftAddress) === stableGroupValue(rightAddress);
+    if (Object.hasOwn(leftAddress, 'address') || Object.hasOwn(rightAddress, 'address')) {
+        return Boolean(leftAddress.address && rightAddress.address && leftAddress.address === rightAddress.address);
+    }
+    return stableGroupValue(leftAddress) === stableGroupValue(rightAddress);
+}
+
+export function sameProfileAddress(left, right, proxyPresets = []) {
+    return left?.mode === 'cc' && right?.mode === 'cc'
+        && equalProfileAddresses(profileAddress(left, proxyPresets), profileAddress(right, proxyPresets));
+}
+
+/** Prefer the source profile's group, otherwise only default a unique, known destination. */
+export function suggestProfileGroups(profile, records, groups, proxyPresets = [], preferredProfileId = null) {
+    const fixedAddress = entry => {
+        if (!isGroupableProfile(entry)) return null;
+        if (profileSource(entry) === 'custom' && !entry['custom-connection']?.settings && entry.exclude?.includes('api-url')) return null;
+        const address = profileAddress(entry, proxyPresets);
+        return address.address || address.nativeSource ? address : null;
+    };
+    const address = fixedAddress(profile);
+    if (!address) return { groups: [], defaultGroupId: null };
+    const indexed = new Map(records.map(entry => [entry.id, entry]));
+    const matching = groups.filter(group => group.profileIds.length && group.profileIds.every(id => {
+        const memberAddress = fixedAddress(indexed.get(id));
+        return memberAddress && equalProfileAddresses(address, memberAddress);
+    }));
+    const preferred = matching.find(group => group.profileIds.includes(preferredProfileId));
+    return { groups: matching, defaultGroupId: preferred?.id ?? (matching.length === 1 ? matching[0].id : null) };
 }
 
 export function modelVariant(profile, { model, name, id }) {

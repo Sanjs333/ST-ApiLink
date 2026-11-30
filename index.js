@@ -2,7 +2,7 @@ import { CLIENT_VERSION, eventSource, saveSettingsDebounced, resultCheckStatus, 
 import { cancelStatusCheck } from './compat/status.js';
 import { event_types } from './compat/events.js';
 import { extension_settings } from '../../../extensions.js';
-import { oai_settings, getChatCompletionModel } from '../../../openai.js';
+import { oai_settings, proxies, getChatCompletionModel } from '../../../openai.js';
 import { refreshCustomConnection, installHostCompatibility } from './compat/host.js';
 import { yaml } from './compat/libraries.js';
 import { secret_state, rotateSecret } from '../../../secrets.js';
@@ -17,6 +17,7 @@ import { editProfile, sourceLabel } from './profiles/editor.js';
 import { element, button, dialog, field, searchInput, showError, installNativeSizing } from './ui/common.js';
 import { continuousList, createUsageControls, bindListRow } from './ui/lists.js';
 import { selectedProfiles, profileDeletionKeys } from './profiles/state.js';
+import { indexDuplicateProfiles } from './profiles/duplicates.js';
 import { confirmProfileDeletion, confirmUnsavedProfileSwitch } from './profiles/dialogs.js';
 import { removeProfilesWithKeys } from './profiles/removal.js';
 import { localizeOwnNodes, installConnectionDetailsLocalization } from './native/localization.js';
@@ -41,7 +42,6 @@ const TRANSLATIONS = {
     'Proxy Preset': '代理预设', 'Custom connection': 'Custom 连接设置',
     'Send a key over HTTP?': '确认向此 HTTP 地址发送密钥？',
     'This API root is not encrypted. Only approve it on a trusted local network.': '请确认这是你信任的本机或局域网 API 地址。',
-    'Choose a stored key for this connection before connecting.': '请先选择已保存密钥；免密接口请选择不使用密钥。',
     'Connection Profile': '连接方案', 'Included settings:': '随方案保存的设置：',
     'Profile name:': '方案名称：', 'Custom API Key': 'Custom API 密钥',
     'Create a new connection profile': '将当前连接另存为新方案', 'Update a connection profile': '用当前连接更新所选方案',
@@ -127,8 +127,9 @@ export async function init() {
         const action = await confirmUnsavedProfileSwitch({ current, target, draftName: runtime.newConnectionName?.() });
         if (action === 'cancel') return false;
         if (action === 'discard') return true;
-        if (action === 'save-as') return Boolean(await saveCurrentAsProfile());
-        try { if (current) await runtime.saveCurrentToSelected(); else await runtime.saveNewConnection(); return true; }
+        try {
+            return Boolean(await (action === 'save-as' ? saveCurrentAsProfile() : saveCurrentConnection(current)));
+        }
         catch (error) { showError(error); return false; }
     }
 
@@ -288,30 +289,112 @@ export async function init() {
     }
     const guarded = action => async () => { try { await action(); } catch (error) { showError(error); } };
 
-    async function saveCurrentAsProfile() {
+    const profileDuplicates = () => indexDuplicateProfiles(runtime.profiles(), { proxies, vault: secret_state, resolveSourceKey: sourceKey });
+    const duplicateDescription = match => `与「${match.name}」的连接配置相同`;
+    function notifyProfileSaved(profile, message = '连接方案已保存。', detail = '') {
+        const match = profileDuplicates().get(profile?.id);
+        if (match) toastr.info(`已保存，${duplicateDescription(match)}。${detail}`, 'API 连接管理', { escapeHtml: true });
+        else toastr.success(message + detail, 'API 连接管理', { escapeHtml: true });
+    }
+
+    function notifyProfileCreated(profile, message) {
+        const groupName = runtime.groupFor(profile)?.name;
+        notifyProfileSaved(profile, message, groupName ? `已归入连接组「${groupName}」。` : '');
+    }
+
+    function notifyProfileUpdated(profile, previousGroupName) {
+        const detached = previousGroupName && !runtime.groupFor(profile);
+        notifyProfileSaved(profile, undefined, detached ? `已移出连接组「${previousGroupName}」。` : '');
+    }
+
+    function editSavedProfile(profile) {
+        const previousGroupName = runtime.groupFor(profile)?.name;
+        return editProfile(profile, { runtime, vault, models, parameterPresets, onDelete: deleteProfile,
+            onSaved: saved => notifyProfileUpdated(saved, previousGroupName),
+        });
+    }
+
+    async function saveCurrentConnection(current) {
+        if (current) {
+            const previousGroupName = runtime.groupFor(current)?.name;
+            const saved = await runtime.saveCurrentToSelected();
+            notifyProfileUpdated(saved, previousGroupName);
+            return saved;
+        }
+        const draftName = runtime.newConnectionName?.();
+        if (!draftName) return saveCurrentAsProfile();
+        const suggestion = runtime.currentGroupSuggestion();
+        if (suggestion.groups.length > 1 && suggestion.defaultGroupId === null) {
+            return saveCurrentAsProfile({ draftName, suggestion });
+        }
+        const saved = await runtime.saveNewConnection();
+        notifyProfileCreated(saved);
+        return saved;
+    }
+
+    async function saveCurrentAsProfile({ draftName = null, suggestion = runtime.currentGroupSuggestion() } = {}) {
         const root = element('div', { class: 'cw-dialog cw-editor cw-save-current-profile' });
-        const model = getChatCompletionModel() || '';
-        const source = sourceLabel(oai_settings.chat_completion_source);
-        const name = element('input', { class: 'text_pole', value: runtime.newConnectionName?.() || `${source} ${model}`.trim(), autocomplete: 'off', 'aria-label': '方案名称' });
+        const name = draftName ? null : element('input', {
+            class: 'text_pole', value: runtime.newConnectionName?.() || `${sourceLabel(oai_settings.chat_completion_source)} ${getChatCompletionModel() || ''}`.trim(),
+            autocomplete: 'off', 'aria-label': '方案名称',
+        });
+        const group = element('select', { class: 'text_pole' });
         const status = element('div', { class: 'cw-progress cw-note', role: 'status' });
+        const chooseGroup = '请选择连接组或「不分组」。';
+        function setGroupOptions(groups, groupId) {
+            const available = groupId === null || groups.some(entry => entry.id === groupId);
+            const options = [new Option('不分组', ''), ...groups.map(entry => new Option(entry.name, entry.id))];
+            if (!available) {
+                const placeholder = new Option('请选择连接组');
+                placeholder.disabled = true;
+                options.unshift(placeholder);
+            }
+            group.replaceChildren(...options);
+            if (available) group.value = groupId ?? '';
+            else group.selectedIndex = 0;
+            return available;
+        }
+        setGroupOptions(suggestion.groups, suggestion.defaultGroupId ?? (suggestion.groups.length > 1 ? undefined : null));
         let created = null, saving = false;
         const save = button('保存', async () => {
+            const choice = group.selectedOptions[0];
+            if (!choice || choice.disabled) {
+                status.textContent = chooseGroup;
+                group.focus();
+                return;
+            }
+            const groupId = choice.value || null;
             saving = true;
-            name.disabled = true;
+            if (name) name.disabled = true;
+            group.disabled = true;
+            status.textContent = '正在保存…';
             try {
-                created = await (runtime.createFromCurrent ? runtime.createFromCurrent(name.value.trim()) : runtime.create(name.value.trim()));
-                toastr.success('当前连接已保存为新方案。', 'API 连接管理');
+                created = await (name ? runtime.createFromCurrent(name.value.trim(), { groupId }) : runtime.saveNewConnection({ groupId }));
+                notifyProfileCreated(created, name ? '当前连接已保存为新方案。' : undefined);
                 root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
-            } catch (error) { status.textContent = error.message; showError(error); }
-            finally { saving = false; name.disabled = false; }
+            } catch (error) {
+                // Keep the explicit choice on retry, and require a new choice if it is no longer compatible.
+                if (!setGroupOptions(runtime.currentGroupSuggestion().groups, groupId)) {
+                    status.textContent = `原选连接组已不可用，${chooseGroup}`;
+                } else {
+                    status.textContent = error.message;
+                    showError(error);
+                }
+            } finally {
+                saving = false;
+                if (name) name.disabled = false;
+                group.disabled = false;
+            }
         }, '', { textOnly: true });
-        name.addEventListener('keydown', event => {
+        name?.addEventListener('keydown', event => {
             if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); event.stopPropagation(); save.click(); }
         });
-        root.append(element('h3', { text: '保存当前连接为新方案' }),
-            field('方案名称', name), status,
+        group.addEventListener('change', () => { status.textContent = ''; });
+        root.append(element('h3', { text: draftName ? '选择连接组' : '保存当前连接为新方案' }),
+            name ? field('方案名称', name) : element('p', { text: `方案名称：${draftName}` }),
+            field('连接组', group), status,
             element('div', { class: 'cw-footer' }, [save]));
-        await dialog(root, { onClosing: () => !saving || Boolean(created) });
+        await dialog(root, { okButton: '取消', onClosing: () => !saving || Boolean(created) });
         return created;
     }
 
@@ -387,8 +470,8 @@ export async function init() {
         const progress = element('div', { class: 'cw-progress cw-note', role: 'status' });
         const usageControls = createUsageControls({ kind: 'profile', onChange: () => render(true) });
         const groups = runtime.groups ? createProfileGroupControls({
-            runtime, models, onChange: reset => render(reset),
-            onEdit: profile => editProfile(profile, { runtime, vault, models, parameterPresets, onDelete: deleteProfile }),
+            runtime, models, onChange: reset => render(reset), onSaved: notifyProfileSaved,
+            onEdit: editSavedProfile,
             getSelectedIds: () => [...selection], getMulti: () => multi,
             getSearching: () => Boolean(query.value.trim()),
             isBusy: () => busy, onError: showError,
@@ -396,8 +479,7 @@ export async function init() {
         const profileTime = profile => runtime.usage?.profileTime(profile.id) ?? null;
         const filtered = () => {
             const term = query.value.trim().toLocaleLowerCase();
-            const now = Date.now();
-            const currentId = runtime.selected()?.id;
+            const now = Date.now(), currentId = runtime.selected()?.id;
             const profiles = runtime.profiles();
             const validIds = new Set(profiles.map(profile => profile.id));
             for (const id of selection) if (!validIds.has(id)) selection.delete(id);
@@ -405,10 +487,10 @@ export async function init() {
             return profiles.filter(profile => (!groups || groups.matches(profile))
                 && (!term || [profile.name, profile.api, profile.model, groups?.searchable(profile) ?? ''].join(' ').toLocaleLowerCase().includes(term))
                 && matchesIdleDays(times.get(profile.id), usageControls.days, now))
-                .sort((a, b) => Number(b.id === currentId) - Number(a.id === currentId)
-                    || compareUsageTimes(times.get(a.id), times.get(b.id), usageControls.oldestFirst) || a.name.localeCompare(b.name));
+                .sort((a, b) => compareUsageTimes(times.get(a.id), times.get(b.id), usageControls.oldestFirst)
+                    || Number(b.id === currentId) - Number(a.id === currentId) || a.name.localeCompare(b.name));
         };
-        let visibleProfiles = [], visibleProfileIds = new Set(), selectedVisibleCount = 0;
+        let visibleProfiles = [], visibleProfileIds = new Set(), selectedVisibleCount = 0, duplicates = new Map();
         const setSelected = (id, selected) => {
             const wasSelected = selection.has(id);
             if (wasSelected === selected) return;
@@ -440,9 +522,15 @@ export async function init() {
                     setSelected(profile.id, checkbox.checked);
                     updateControls(checkbox.closest('.cw-profile-row'));
                 } });
-                const info = element('div', { class: 'cw-row-info' }, [element('span', { class: 'cw-row-title', text: profile.name }), element('small', { class: 'cw-note', text: [runtime.groupFor?.(profile) ? '' : sourceLabel(profile.api === 'google' ? 'makersuite' : profile.api), profile.model || '未保存模型'].filter(Boolean).join(' · ') })]);
+                const title = element('span', { class: 'cw-row-title', text: profile.name });
+                const match = duplicates.get(profile.id);
+                const info = element('div', { class: 'cw-row-info' }, [
+                    match ? element('div', { class: 'cw-profile-titleline' }, [title, element('span', { class: 'cw-profile-duplicate', text: '重复' })]) : title,
+                    element('small', { class: 'cw-note', text: [runtime.groupFor?.(profile) ? '' : sourceLabel(profile.api === 'google' ? 'makersuite' : profile.api), profile.model || '未保存模型'].filter(Boolean).join(' · ') }),
+                ]);
+                if (match) info.append(element('small', { class: 'cw-note', text: duplicateDescription(match) }));
                 const usage = describeUsage(profileTime(profile));
-                info.append(element('small', { class: 'cw-note', text: '最近加载：' + usage.text, title: usage.title || '启用记录后尚未记录到此方案的加载时间' }));
+                info.append(element('small', { class: 'cw-note', text: '最近使用：' + usage.text, title: usage.title }));
                 if (problems.length) info.append(element('div', { class: 'cw-warning', text: problems.join('；') }));
                 const actions = element('div', { class: 'cw-row-actions' }, [
                     button('复制已存方案', guarded(async () => {
@@ -454,14 +542,14 @@ export async function init() {
                     })),
                     button(problems.length ? '修复' : '编辑', guarded(async () => {
                         if (profile.mode !== 'cc') throw new Error('文本补全方案请使用原生编辑；这里可以直接复制或删除。');
-                        await editProfile(profile, { runtime, vault, models, parameterPresets, onDelete: deleteProfile });
+                        await editSavedProfile(profile);
                         if (!runtime.profiles().some(entry => entry.id === profile.id)) selection.delete(profile.id);
                         render();
                     })),
                 ]);
                 const row = element('div', { class: 'cw-list-row cw-profile-row' + (runtime.groupFor?.(profile) ? ' cw-group-member' : '') }, [checkbox, info, actions]);
                 return bindListRow(row, {
-                    label: profile.name, isMulti: () => multi, isSelected: () => selection.has(profile.id),
+                    label: match ? `${profile.name}，${duplicateDescription(match)}` : profile.name, isMulti: () => multi, isSelected: () => selection.has(profile.id),
                     isDisabled: () => busy, isCurrent: () => profile.id === runtime.selected()?.id,
                     isConnecting: () => connectingId === profile.id, onError: showError,
                     toggleSelected: () => { setSelected(profile.id, !selection.has(profile.id)); updateControls(checkbox.closest('.cw-profile-row')); },
@@ -523,6 +611,7 @@ export async function init() {
             visibleProfileIds = new Set(visibleProfiles.map(profile => profile.id));
             selectedVisibleCount = visibleProfiles.reduce((count, profile) => count + Number(selection.has(profile.id)), 0);
             if (!busy) {
+                duplicates = profileDuplicates();
                 const entries = visibleProfiles;
                 scroller.setItems(groups ? groups.rows(entries, { searching: Boolean(query.value.trim()), multi }) : entries, { reset });
             }
@@ -691,15 +780,8 @@ export async function init() {
             if (api) api.inert = true;
             releaseApiSave = () => { if (api) api.inert = wasInert; releaseApiSave = null; };
             void guarded(async () => {
-                try {
-                    if (runtime.selected()) {
-                        await runtime.saveCurrentToSelected();
-                        toastr.success('连接方案已保存。', 'API 连接管理');
-                    } else if (runtime.newConnectionName?.()) {
-                        await runtime.saveNewConnection();
-                        toastr.success('连接方案已保存。', 'API 连接管理');
-                    } else await saveCurrentAsProfile();
-                } finally { releaseApiSave?.(); pendingProfileSave = false; renderStatus(); }
+                try { await saveCurrentConnection(runtime.selected()); }
+                finally { releaseApiSave?.(); pendingProfileSave = false; renderStatus(); }
             })();
             return;
         }
@@ -720,7 +802,7 @@ export async function init() {
         }
         if (event.target.closest?.('#edit_connection_profile') && runtime.selected()?.mode === 'cc') {
             event.preventDefault(); event.stopImmediatePropagation();
-            void guarded(() => editProfile(runtime.selected(), { runtime, vault, models, parameterPresets, onDelete: deleteProfile }))();
+            void guarded(() => editSavedProfile(runtime.selected()))();
         }
     }
     function captureChange(event) {
@@ -759,7 +841,9 @@ export async function init() {
     removers.push(nativeModels.cleanup, nativeChat.cleanup);
     const removePickers = installApiSelects({ onError: showError });
     removers.push(removePickers);
-    removers.push(installNativeSizing(), installApiLocalization(getCurrentLocale()));
+    const apiDrawer = document.getElementById('rm_api_block');
+    apiDrawer?.classList.add('cw-api-spacing');
+    removers.push(() => apiDrawer?.classList.remove('cw-api-spacing'), installNativeSizing(), installApiLocalization(getCurrentLocale()));
     addLocaleData('zh-cn', TRANSLATIONS);
     localizeOwnNodes(document, TRANSLATIONS, translate);
     refreshCustomConnection();

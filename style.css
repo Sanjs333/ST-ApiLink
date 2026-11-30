@@ -272,18 +272,17 @@ select.cw-picker-native.select2-hidden-accessible {
 .cw-binding-input > select, .cw-binding-input > .cw-picker { flex: 1 1 0; width: 0; min-width: 0; }
 .cw-binding-input > .menu_button { flex: none; }
 
-.cw-native-model-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; width: 100%; min-width: 0; }
+.cw-native-model-row { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--cw-api-field-gap, 4px); width: 100%; min-width: 0; }
 .cw-native-model-row > select, .cw-native-model-row > .cw-picker, .cw-native-model-row > .select2-container { flex: 1 1 0; width: 0 !important; min-width: 0; margin: 0 !important; }
 .cw-native-model-row > .cw-model-button { margin: 0 !important; }
 
 .cw-native-chat-hidden { display: none !important; }
-.cw-native-region-field { display: grid; gap: 5px; margin-block: 10px 5px; }
-.cw-native-region-heading { margin: 0; }
+.cw-native-region-field { display: grid; gap: var(--cw-api-field-gap, 4px); }
 .cw-native-region-field > #vertexai_region { display: block; margin: 0; }
-.cw-native-chat-page .neutral_warning[data-for^="api_key_"] { color: inherit; font-size: .85em; font-weight: 400; line-height: 1.4; opacity: .75; margin-block: 4px; overflow-wrap: anywhere; }
-.cw-native-proxy { display: flex; flex-direction: column; gap: 4px; }
+.cw-native-chat-page .neutral_warning[data-for^="api_key_"] { color: inherit; font-size: .85em; font-weight: 400; line-height: 1.4; opacity: .75; overflow-wrap: anywhere; }
+.cw-native-proxy { display: flex; flex-direction: column; gap: var(--cw-api-field-gap, 4px); }
 .cw-native-proxy-heading { font-weight: 600; }
-.cw-native-proxy-row, .cw-service-account-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; min-width: 0; }
+.cw-native-proxy-row, .cw-service-account-row { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--cw-api-field-gap, 4px); min-width: 0; }
 .cw-native-proxy-row > select, .cw-native-proxy-row > .cw-picker, .cw-native-proxy-row > .select2-container { flex: 1 1 0; width: 0; min-width: 0; }
 .cw-native-chat-icon.menu_button { display: inline-flex; align-items: center; justify-content: center; position: relative; box-sizing: border-box; width: var(--cw-icon-width, calc(1em + 12px)) !important; height: var(--cw-control-height, calc(1em + 8px)); flex: 0 0 var(--cw-icon-width, calc(1em + 12px)); min-width: 0; min-height: 0; margin: 0; padding: 3px 5px; font-size: var(--cw-control-font-size, inherit); line-height: 1; }
 .cw-service-account-row > input { min-width: 0; }
@@ -447,6 +446,9 @@ select.cw-picker-native.select2-hidden-accessible {
 .cw-list-row > input[type="checkbox"] { flex: none; margin: 0; }
 .cw-row-info { min-width: 0; flex: 1 1 0; }
 .cw-row-title { display: block; overflow-wrap: anywhere; font-weight: 600; }
+.cw-profile-titleline { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; }
+.cw-profile-titleline > .cw-row-title { min-width: 0; }
+.cw-profile-duplicate { flex: none; padding: 0 5px; border: 1px solid var(--SmartThemeBorderColor); border-radius: 4px; font-size: .75em; opacity: .8; }
 .cw-row-info > .cw-note { display: block; margin-top: 2px; }
 .cw-row-actions { flex: none; }
 .cw-warning { color: var(--SmartThemeQuoteColor); font-size: .85em; margin-top: 3px; overflow-wrap: anywhere; }
@@ -476,9 +478,8 @@ select.cw-picker-native.select2-hidden-accessible {
 .cw-proxy-input > .text_pole, .cw-proxy-input > .cw-picker { flex: 1 1 0; width: 0; min-width: 0; }
 .cw-field textarea { min-height: 3lh; resize: vertical; font-family: inherit; }
 .cw-parameter-presets { display: grid; gap: 3px; min-width: 0; }
-.cw-native-parameter-presets { margin-block: 8px; }
 .cw-native-parameter-presets[hidden] { display: none !important; }
-.cw-parameter-preset-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; min-width: 0; }
+.cw-parameter-preset-row { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--cw-api-field-gap, 4px); min-width: 0; }
 .cw-parameter-preset-row > select, .cw-parameter-preset-row > .cw-picker { flex: 1 1 0; width: 0; min-width: 0; margin: 0; }
 .cw-parameter-preset-row > .menu_button { display: inline-flex; align-items: center; justify-content: center; flex: none; margin: 0; }
 .cw-parameter-preset-row > .menu_button.cw-icon-button {
@@ -500,19 +501,97 @@ select.cw-picker-native.select2-hidden-accessible {
 .cw-empty { padding: 20px 8px; text-align: center; opacity: .75; }
 .cw-footer { display: flex; flex: none; justify-content: flex-end; flex-wrap: nowrap; gap: 4px; }
 .cw-model-button { margin-left: 6px !important; vertical-align: middle; }
-.cw-profile-toolbar { flex-wrap: nowrap; align-items: center; }
+/* Native API drawer: 4px within a field, 8px between field groups. */
+#rm_api_block.cw-api-spacing {
+    --cw-api-field-gap: 4px;
+    --cw-api-section-gap: 8px;
+}
+
+/* Replace the host's heading padding and control margins rather than stacking gaps. */
+#rm_api_block.cw-api-spacing :is(h3, h4) { padding-block: 0; }
+#rm_api_block.cw-api-spacing :where(h3, select, .text_pole, .menu_button, .cw-picker) { margin-block: 0; }
+#rm_api_block.cw-api-spacing h4 { margin-block: var(--cw-api-section-gap) var(--cw-api-field-gap); }
+#rm_api_block.cw-api-spacing h4:first-child { margin-block-start: 0; }
+#rm_api_block.cw-api-spacing :where(#main_api, h4 + select, h4 + small, small + input.text_pole, span:has(> ol)):not([hidden]) { display: block; }
+
+/* The profile template is inserted before the API title by the host. */
+#rm_api_block.cw-api-spacing > #title_api { margin-block-end: var(--cw-api-field-gap); }
+#rm_api_block.cw-api-spacing > div:has(> .cw-profile-toolbar) > .flex-container:has(> h3) {
+    margin-block-end: var(--cw-api-field-gap);
+    gap: var(--cw-api-field-gap);
+}
+#rm_api_block.cw-api-spacing #connection_profile_spinner { margin-inline-start: 0; }
+#rm_api_block.cw-api-spacing > div:has(> .cw-profile-toolbar) { margin-block-end: var(--cw-api-section-gap); }
+#rm_api_block.cw-api-spacing #connection_profile_details_content { margin-block: var(--cw-api-field-gap) 0; }
+/* The host's .hidden uses visibility, which would leave an empty details panel. */
+#rm_api_block.cw-api-spacing #connection_profile_details_content:is(.hidden, :empty) { display: none; }
+
+#rm_api_block.cw-api-spacing > .flexFlowColumn:has(> #main-API-selector-block) { row-gap: var(--cw-api-section-gap); }
+#rm_api_block.cw-api-spacing > .flex-container:has(> #viewSecrets) {
+    margin-block-start: var(--cw-api-section-gap);
+    gap: var(--cw-api-field-gap);
+}
+
+/* Space sections in block flow without overriding which provider the host displays. */
+#rm_api_block.cw-api-spacing :where(
+    #openai_api > :is(form, [data-source], #prompt_post_processing_form),
+    #textgenerationwebui_api > form > [data-tg-type],
+    #custom_form > div + div,
+    .flex-container:has(> .api_button)
+),
+#rm_api_block.cw-api-spacing :where(#openai_api > [data-source]:not(#custom_form), #textgenerationwebui_api [data-tg-type]) > div:not(:first-child):has(> h4:first-child) {
+    margin-block-start: var(--cw-api-section-gap);
+}
+#rm_api_block.cw-api-spacing #custom_provider_card { margin-block: 0; }
+
+/* Help text and controls in block flow. */
+#rm_api_block.cw-api-spacing :where(h4 + small, ol, #kobold_horde_block > ul) { margin-block: 0 var(--cw-api-field-gap); }
+#rm_api_block.cw-api-spacing :where(
+    .neutral_warning, .checkbox_label:not(:first-child), .toggle-description,
+    .flex-container + div:has(> small:only-child),
+    :is(div, span, small) + .flex-container:has(> input.text_pole),
+    h4 + select + .menu_button
+) { margin-block-start: var(--cw-api-field-gap); }
+#rm_api_block.cw-api-spacing .toggle-description { max-width: 100%; margin-inline: 0; }
+
+/* These rows already get their spacing from gap; their children need no extra margins. */
+#rm_api_block.cw-api-spacing :where(
+    .flex-container.flexFlowColumn, .cw-native-region-field, .cw-native-parameter-presets,
+    .flex-container:has(> :is(.manage-api-keys, .api_button, #vertexai_auth_mode))
+) { gap: var(--cw-api-field-gap); }
+#rm_api_block.cw-api-spacing :where(.flex-container.flexFlowColumn, .cw-native-region-field) > :is(h4, h4 + small) { margin-block-end: 0; }
+#rm_api_block.cw-api-spacing .flex-container.flexFlowColumn > :where(.neutral_warning, .checkbox_label, .toggle-description, .flex-container:has(> input.text_pole), h4 + select + .menu_button) {
+    margin-block-start: 0;
+}
+#rm_api_block.cw-api-spacing .flex-container.flexFlowColumn:not(:where(#rm_api_block > *)) > :where(h4:not(:first-child), div:not(:first-child):has(> h4:first-child)) {
+    margin-block-start: calc(var(--cw-api-section-gap) - var(--cw-api-field-gap));
+}
+#rm_api_block.cw-api-spacing .flexFlowColumn > hr { margin-block: 0; }
+#rm_api_block.cw-api-spacing .flex-container.flexFlowColumn > hr + h4 { margin-block-start: 0; }
+
+/* Replace native utility margins that would otherwise add a second gap. */
+#rm_api_block.cw-api-spacing :where(.marginTopBot5, #ReverseProxyWarningMessage2) { margin-block: var(--cw-api-field-gap) 0 !important; }
+#rm_api_block.cw-api-spacing :where(#ReverseProxyWarningMessage .reverse_proxy_warning, .cw-service-account-status, .toggle-description.marginBot5) { margin-block: 0 !important; }
+#rm_api_block.cw-api-spacing :is(#vertexai_express_config > .marginTop10, form > .flexFlowColumn.marginTopBot5) {
+    margin-block-start: var(--cw-api-section-gap) !important;
+}
+#rm_api_block.cw-api-spacing .inline-drawer-content.m-b-1 { margin-block-end: 0; }
+#rm_api_block.cw-api-spacing .online_status { margin-block: var(--cw-api-field-gap) 0; gap: var(--cw-api-field-gap); }
+#rm_api_block.cw-api-spacing .online_status_text { margin-inline-start: 0; }
+
+.flex-container.cw-profile-toolbar { flex-wrap: nowrap; align-items: center; gap: var(--cw-api-field-gap, 4px); }
+.cw-profile-toolbar > :is(#connection_profiles:not(.cw-picker-native), .cw-picker) { flex: 1 1 0; min-width: 0; }
+.cw-profile-toolbar > .menu_button { flex: none; }
 .cw-profile-new[hidden] { display: none !important; }
 #update_connection_profile.cw-save-unselected-profile[aria-disabled="false"] { filter: none; opacity: 1; cursor: pointer; pointer-events: auto; }
 .cw-managed-create-profile { display: none !important; }
 @media (max-width: 1000px) {
     .flex-container.cw-profile-toolbar { flex-wrap: wrap; justify-content: flex-end; }
-    .cw-profile-toolbar > #connection_profiles:not(.cw-picker-native),
-    .cw-profile-toolbar > .cw-picker {
+    .cw-profile-toolbar > :is(#connection_profiles:not(.cw-picker-native), .cw-picker) {
         box-sizing: border-box;
         flex: 0 0 100%;
         margin-inline: 0 !important;
     }
-    .cw-profile-toolbar > .menu_button { flex: none; }
 }
 .cw-key-toolbar { flex-wrap: nowrap; align-items: center; }
 @media (max-width: 420px) {
@@ -520,7 +599,6 @@ select.cw-picker-native.select2-hidden-accessible {
     .cw-popup:has(.cw-group-manager, .cw-parameter-preset-editor) .popup-controls > .menu_button { box-sizing: border-box; width: 100%; min-width: 0; margin: 0; }
 }
 .cw-key-toolbar > .text_pole { min-width: 0; }
-.cw-profile-toolbar > .text_pole, .cw-profile-toolbar > .cw-picker { min-width: 0; }
 .cw-model-legacy-hidden { display: none !important; }
 .cw-merged-credential-hidden { display: none !important; }
 .cw-inline-no-key[hidden] { display: none !important; }

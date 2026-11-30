@@ -224,8 +224,8 @@ export function createSecretManager(runtime, onError = showError) {
                     && (!query || [entry.label, secretName(entry.key), entry.id, ...(referenceIndex.get(tokenFor(entry)) ?? []).map(profile => profile.name)].join(' ').toLocaleLowerCase().includes(query))
                     && (!referencesFilter.value || (referencesFilter.value === 'referenced' ? hasReferences : !hasReferences))
                     && matchesIdleDays(times.get(entry), usageControls.days, now);
-            }).sort((a, b) => Number(current.has(b)) - Number(current.has(a))
-                || compareUsageTimes(times.get(a), times.get(b), usageControls.oldestFirst));
+            }).sort((a, b) => compareUsageTimes(times.get(a), times.get(b), usageControls.oldestFirst)
+                || Number(current.has(b)) - Number(current.has(a)));
         };
         let visibleSecrets = [];
         const guarded = action => async () => { try { await action(); } catch (error) { onError(error); } };

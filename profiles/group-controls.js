@@ -15,7 +15,7 @@ function defaultGroupName(profile) {
     return CUSTOM_MODEL_SOURCES[sourceOf(profile)]?.label ?? profile.name ?? '我的连接';
 }
 
-export function createProfileGroupControls({ runtime, models = null, onChange = () => {}, onEdit = async () => {},
+export function createProfileGroupControls({ runtime, models = null, onChange = () => {}, onEdit = async () => {}, onSaved = null,
     getSelectedIds = () => [], getMulti = () => false, getSearching = () => false, isBusy = () => false, onError = showError } = {}) {
     const collapsed = new Set();
     const headingControls = new Map();
@@ -143,7 +143,8 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
         picker.setItems([...suggestions.values()]);
         const save = button('保存', async () => {
             try {
-                await runtime.createModelVariant(base, { model: model.value.trim(), name: name.value.trim(), groupId: group.id });
+                const created = await runtime.createModelVariant(base, { model: model.value.trim(), name: name.value.trim(), groupId: group.id });
+                onSaved?.(created);
                 collapsed.delete(group.id);
                 onChange();
                 closeEditor(root);

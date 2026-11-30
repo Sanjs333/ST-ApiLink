@@ -1,5 +1,3 @@
-
-
 const DAY_MS = 86_400_000;
 const validTime = value => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 const secretToken = (key, id) => JSON.stringify([key, id]);
@@ -19,7 +17,7 @@ export function compareUsageTimes(aTimestamp, bTimestamp, oldestFirst = false) {
 
 export function describeUsage(timestamp, now = Date.now()) {
     const time = validTime(timestamp);
-    if (time === null) return { text: '未记录', title: '尚无使用记录；启用此功能之前的历史无法追溯。' };
+    if (time === null) return { text: '未记录', title: '尚未记录到可确认的聊天补全响应。' };
     const elapsed = Math.max(0, now - time);
     const text = elapsed < 60_000 ? '刚刚' : elapsed < 3_600_000 ? Math.floor(elapsed / 60_000) + ' 分钟前'
         : elapsed < DAY_MS ? Math.floor(elapsed / 3_600_000) + ' 小时前' : Math.floor(elapsed / DAY_MS) + ' 天前';
@@ -33,9 +31,10 @@ export function createUsageHistory({ getSettings, save, now = Date.now }) {
     function records(create = false) {
         const settings = getSettings();
         if (!settings || typeof settings !== 'object') return null;
-        if (!settings.usage && create) settings.usage = { version: 1, profiles: {}, secrets: {} };
+        // Version 1 mixed profile loads and connection checks with actual use.
+        if (create && (!settings.usage || settings.usage.version === 1)) settings.usage = { version: 2, profiles: {}, secrets: {} };
         const usage = settings.usage;
-        if (!usage || usage.version !== 1) return null;
+        if (usage?.version !== 2) return null;
         if (create) {
             if (!usage.profiles || typeof usage.profiles !== 'object' || Array.isArray(usage.profiles)) usage.profiles = {};
             if (!usage.secrets || typeof usage.secrets !== 'object' || Array.isArray(usage.secrets)) usage.secrets = {};
@@ -46,27 +45,30 @@ export function createUsageHistory({ getSettings, save, now = Date.now }) {
         save();
         for (const listener of subscribers) { try { listener(); } catch { /* UI observers must not interrupt requests. */ } }
     }
-    function record(kind, id, timestamp = now()) {
-        if (disposed || typeof id !== 'string' || !id || validTime(timestamp) === null) return;
+    function record(kind, id, timestamp) {
+        if (disposed || typeof id !== 'string' || !id || validTime(timestamp) === null) return false;
         const store = records(true)?.[kind];
-        if (!store) return;
+        if (!store) return false;
         const previous = Object.hasOwn(store, id) ? validTime(store[id]) : null;
-        if (previous !== null && previous >= timestamp) return;
+        if (previous !== null && previous >= timestamp) return false;
         Object.defineProperty(store, id, { value: timestamp, writable: true, enumerable: true, configurable: true });
-        changed();
+        return true;
     }
     return {
         profileTime: id => { const store = records()?.profiles; return store && Object.hasOwn(store, id) ? validTime(store[id]) : null; },
         secretTime: (key, id) => { const store = records()?.secrets, token = secretToken(key, id); return store && Object.hasOwn(store, token) ? validTime(store[token]) : null; },
-        recordProfile: (id, timestamp) => record('profiles', id, timestamp),
-        recordSecret: (key, id, timestamp) => { if (typeof key === 'string' && key && typeof id === 'string' && id) record('secrets', secretToken(key, id), timestamp); },
+        recordRequest({ profileId, reference }, timestamp = now()) {
+            const profileChanged = record('profiles', profileId, timestamp);
+            const keyChanged = reference?.key && reference.id ? record('secrets', secretToken(reference.key, reference.id), timestamp) : false;
+            if (profileChanged || keyChanged) changed();
+        },
         mergeSecret(from, to) {
             const store = records()?.secrets;
             if (!store || disposed) return;
             const fromToken = secretToken(from.key, from.id), toToken = secretToken(to.key, to.id);
             const fromTime = Object.hasOwn(store, fromToken) ? validTime(store[fromToken]) : null;
             const toTime = Object.hasOwn(store, toToken) ? validTime(store[toToken]) : null;
-            if (fromTime !== null && (toTime === null || fromTime > toTime)) record('secrets', toToken, fromTime);
+            if (fromTime !== null && (toTime === null || fromTime > toTime) && record('secrets', toToken, fromTime)) changed();
         },
         prune(profiles, vault) {
             const usage = records();
@@ -87,59 +89,119 @@ export function createUsageHistory({ getSettings, save, now = Date.now }) {
 export const PROXY_AUTH_SOURCES = new Set(['openai', 'claude', 'mistralai', 'makersuite', 'vertexai', 'deepseek', 'xai', 'zai', 'moonshot']);
 
 /** Resolve the dispatched request, not the connection currently displayed in the UI. */
-export function requestSecretReference(data, vault, resolveSourceKey) {
+export function requestSecretReference(data, vault, resolveSourceKey, legacyCustomAuth) {
     if (!data || typeof data !== 'object' || data.dryRun || data.dry_run) return null;
     const source = data.chat_completion_source;
     if (typeof source !== 'string') return null;
     if (data.reverse_proxy && PROXY_AUTH_SOURCES.has(source)) return null;
     let key, id;
-    if (source === 'custom' && data.custom_auth !== undefined) {
-        const envelope = data.custom_auth;
+    if (source === 'custom' && (Object.hasOwn(data, 'custom_auth') || legacyCustomAuth)) {
+        const envelope = Object.hasOwn(data, 'custom_auth') ? data.custom_auth : legacyCustomAuth;
         if (envelope?.version !== 1 || envelope.auth?.mode === 'none') return null;
         const credential = envelope.credential;
         if (credential?.mode === 'reference') { key = credential.key; id = credential.id; }
         else if (credential?.mode === 'legacy-custom' && credential.id) { key = 'api_key_custom'; id = credential.id; }
         else return null;
     } else {
-        // Anonymous Pollinations requests send no saved key.
         if (source === 'pollinations' && data.pollinations_endpoint === 'anonymous') return null;
         key = resolveSourceKey(source, data);
         if (!key) return null;
-        // Native Vertex authentication reads the active entry, including background requests.
-        if (source !== 'vertexai' && Object.hasOwn(data, 'secret_id') && data.secret_id) id = data.secret_id;
-        else id = vault[key]?.find(entry => entry.active)?.id;
+        // The native Vertex token is obtained using the active key or account.
+        id = source !== 'vertexai' && data.secret_id
+            ? data.secret_id : vault[key]?.find(entry => entry.active)?.id;
     }
     return typeof key === 'string' && typeof id === 'string' && vault[key]?.some(entry => entry.id === id) ? { key, id } : null;
 }
 
-/** Observe only same-origin dispatches; preserve arguments, promise, errors and body untouched. */
-export function observeUsageRequests({ target, usage, getVault, resolveSourceKey, baseUrl }) {
+/** Reject background requests that do not match the currently loaded connection. */
+export function requestMatchesConnection(data, reference, connection) {
+    if (data.chat_completion_source !== connection.source || data.model !== connection.model) return false;
+    const proxied = PROXY_AUTH_SOURCES.has(connection.source);
+    if ((data.reverse_proxy ?? '') !== (proxied ? connection.reverseProxy ?? '' : '')) return false;
+    if (data.reverse_proxy && (data.proxy_password ?? '') !== (connection.proxyPassword ?? '')) return false;
+    const usesVault = !data.reverse_proxy && !(connection.source === 'pollinations' && data.pollinations_endpoint === 'anonymous');
+    if (usesVault && (reference?.key !== connection.credential?.key || reference?.id !== connection.credential?.id)) return false;
+    for (const [field, value] of Object.entries(connection.fields)) {
+        if (field === 'custom_model') continue; // Already checked in the request's model field.
+        if ((data[field] ?? '') !== value && !(field.startsWith('custom_') && field !== 'custom_url' && value.includes('{{'))) return false;
+    }
+    const auth = data.custom_auth?.auth;
+    return !auth || auth.mode === connection.auth?.mode && (auth.name ?? '').toLowerCase() === (connection.auth?.name ?? '').toLowerCase();
+}
+
+async function hasGenerationResponse(response, requestedStream) {
+    if (!response?.ok) return false;
+    const type = response.headers.get('content-type') ?? '';
+    if (!/^text\/event-stream\b/i.test(type) && !(requestedStream && !/\bjson\b/i.test(type))) {
+        // Some hosts return HTTP 200 with an error object rather than an error status.
+        const data = await response.clone().json();
+        return !!data && typeof data === 'object' && !data.error && !data.quota_error;
+    }
+    // Observe only the beginning of a stream. Do not wait for EOF, and do not
+    // retain message content. The host still reads its original response.
+    const reader = response.clone().body?.getReader();
+    if (!reader) return false;
+    const decoder = new TextDecoder();
+    let pending = '', bytes = 0;
+    try {
+        while (bytes < 128 * 1024) {
+            const { done, value } = await reader.read();
+            if (done) return false;
+            bytes += value.byteLength;
+            pending += decoder.decode(value, { stream: true });
+            let boundary;
+            while ((boundary = /\r?\n\r?\n/.exec(pending))) {
+                const event = pending.slice(0, boundary.index);
+                pending = pending.slice(boundary.index + boundary[0].length);
+                if (/^event:\s*error\s*$/m.test(event)) return false;
+                const payload = event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+                if (!payload) continue;
+                if (payload === '[DONE]') return false;
+                const data = JSON.parse(payload);
+                if (data?.error || data?.type === 'error' || data?.quota_error) return false;
+                if (data?.choices?.length || data?.candidates?.length || /^(content[_-](?:block[_-])?(?:start|delta)|tool[_-])/.test(data?.type ?? '')) return true;
+            }
+        }
+        return false;
+    } finally { void reader.cancel().catch(() => {}); }
+}
+
+/** Observe only generation responses; return the exact fetch promise to the host. */
+export function observeUsageRequests({ target, usage, getVault, resolveSourceKey, getLegacyCustomAuth, getProfileId, hasProfile, baseUrl, now = Date.now }) {
     if (!target || typeof target.fetch !== 'function') return () => {};
+    let base;
+    try { base = new URL(baseUrl); } catch { return () => {}; }
     const original = target.fetch;
     let stopped = false;
-    let base;
-    try { base = new URL(baseUrl); } catch { /* Invalid bases leave usage observation inactive. */ }
     function observedFetch(...args) {
-        let reference = null;
+        let reference = null, profileId = null, signal, stream;
         if (!stopped) {
             try {
                 const [input, options] = args;
-                const body = options?.body;
-                const signal = options?.signal ?? input?.signal;
+                signal = options?.signal ?? input?.signal;
                 const method = options?.method ?? input?.method ?? 'GET';
-                // Most host fetches are polling, settings or assets. Skip URL parsing for
-                // requests that cannot contain an observable completion dispatch.
-                if (base && String(method).toUpperCase() === 'POST' && typeof body === 'string' && !signal?.aborted) {
+                if (String(method).toUpperCase() === 'POST' && typeof options?.body === 'string' && !signal?.aborted) {
                     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input?.url, base);
-                    if (url.origin === base.origin && /^\/api\/backends\/chat-completions\/(generate|status)$/.test(url.pathname)) {
-                        reference = requestSecretReference(JSON.parse(body), getVault(), resolveSourceKey);
+                    if (url.origin === base.origin && url.protocol === base.protocol && url.host === base.host && url.pathname === '/api/backends/chat-completions/generate') {
+                        const data = JSON.parse(options.body);
+                        if (typeof data?.chat_completion_source === 'string' && !data.dryRun && !data.dry_run) {
+                            stream = data.stream === true;
+                            reference = requestSecretReference(data, getVault(), resolveSourceKey, getLegacyCustomAuth?.());
+                            profileId = getProfileId?.(data, reference) ?? null;
+                        }
                     }
                 }
             } catch { /* Unsupported bodies and URLs remain unobserved. */ }
         }
+        const dispatchedAt = reference || profileId ? now() : null;
         const result = Reflect.apply(original, this, args);
-        if (reference && !stopped) {
-            try { usage.recordSecret(reference.key, reference.id); } catch { /* History must never change request behavior. */ }
+        if (reference || profileId) {
+            void result.then(async response => {
+                if (stopped || signal?.aborted || !await hasGenerationResponse(response, stream) || stopped || signal?.aborted) return;
+                if (profileId && hasProfile && !hasProfile(profileId)) profileId = null;
+                if (reference && !getVault()[reference.key]?.some(entry => entry.id === reference.id)) reference = null;
+                usage.recordRequest({ profileId, reference }, dispatchedAt);
+            }).catch(() => { /* History never changes the request outcome. */ });
         }
         return result;
     }

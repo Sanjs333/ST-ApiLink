@@ -14,7 +14,7 @@ const BUTTON_ICONS = {
     '多选': 'fa-list-check',
     '新建连接组': 'fa-folder-plus', '归入连接组': 'fa-folder-tree',
     '添加模型方案': 'fa-plus', '管理连接组': 'fa-gear',
-    '最近使用优先': 'fa-arrow-down-wide-short', '最近加载优先': 'fa-arrow-down-wide-short',
+    '最近使用优先': 'fa-arrow-down-wide-short',
     '拉取模型': 'fa-arrows-rotate',
     '编辑反向代理': 'fa-pen',
     '识别重复密钥': 'fa-magnifying-glass', '停止识别': 'fa-stop', '合并重复密钥': 'fa-object-group', '停止合并': 'fa-pause',
