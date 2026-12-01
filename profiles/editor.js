@@ -6,9 +6,9 @@ import { getPresetManager } from '../../../../preset-manager.js';
 import { reasoning_templates } from '../../../../reasoning.js';
 import { normalizeCustomEndpoint } from '../compat/custom-connection.js';
 import { assertCustomCompatibility, supportsRequestSecretId } from '../compat/host.js';
-import { Popup } from '../../../../popup.js';
+import { Popup, POPUP_TYPE, POPUP_RESULT } from '../../../../popup.js';
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
-import { PROFILE_FIELD, profileSource, profileEditorFields, resolveProfileProxy, editedCustomSnapshot, approvedCredential, normalizeMetadata, keyBinding } from './state.js';
+import { PROFILE_FIELD, profileSource, profileEditorFields, resolveProfileProxy, editedCustomSnapshot, approvedCredential, customCredentialApprovalReason, sameCustomEndpoint, normalizeMetadata, keyBinding } from './state.js';
 import { sourceKey } from './runtime.js';
 import { secretName } from '../secrets/manager.js';
 import { element, button, dialog, showError, themedPopupOptions } from '../ui/common.js';
@@ -83,7 +83,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
     }
     refreshProxyOptions(proxyValue);
     let modelController = null, modelRevision = 0, modelContext = '';
-    const modelApprovals = new Set();
+    const credentialApprovals = new Set();
     let modelPicker = null;
     let deleting = false, saving = false, detachingBinding = false, finished = false, initialForm;
     function bindingSelect(key, unbound, names) {
@@ -149,7 +149,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
     ]);
 
     let binding = keyBinding(profile) ?? (profile['secret-id'] ? { key: sourceKey(profileSource(profile), initialFields), id: profile['secret-id'] } : null);
-    let approvalRoot = profile['custom-connection']?.credential?.endpoint ?? endpoint.value;
+    let keySelectionRoot = profile['custom-connection']?.credential?.endpoint ?? endpoint.value;
     let explicitlyNoKey = profile['custom-connection']?.credential?.mode === 'none' || profile['custom-connection']?.credential?.mode === 'legacy-custom' && profile['custom-connection'].credential.id === null;
     let keyBeforeNone = null;
     const keyText = element('span', { class: 'cw-field-note cw-note' });
@@ -162,23 +162,19 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
             explicitlyNoKey = false;
             binding = null;
             message = '已取消不使用密钥，请为此方案选择密钥';
-            let sameRoot = false;
-            try { sameRoot = normalizeCustomEndpoint(endpoint.value) === normalizeCustomEndpoint(keyBeforeNone?.root); } catch { /* Reapproval is required for a changed root. */ }
-            if (keyBeforeNone?.source === source.value && sameRoot) {
+            if (keyBeforeNone?.source === source.value) {
                 const previous = keyBeforeNone.binding;
                 if (previous && secret_state[previous.key]?.some(entry => entry.id === previous.id)) {
-                    binding = structuredClone(previous); approvalRoot = keyBeforeNone.root;
+                    binding = structuredClone(previous); keySelectionRoot = keyBeforeNone.root;
                     message = '已取消不使用密钥，恢复此方案之前选择的密钥';
                 } else if (previous) message = '之前的密钥已删除，已取消免密，请重新选择密钥';
-            } else if (keyBeforeNone) message = '来源或 API 地址已变更，已取消免密，请重新选择密钥';
+            }
             keyBeforeNone = null;
         } else {
-            keyBeforeNone = { binding: binding && structuredClone(binding), root: approvalRoot, source: source.value };
+            keyBeforeNone = { binding: binding && structuredClone(binding), root: keySelectionRoot, source: source.value };
             binding = null; explicitlyNoKey = true;
         }
         renderKey();
-        keyText.textContent = message;
-        keyText.title = message;
         return { enabled: explicitlyNoKey, restored: Boolean(binding), message };
     }
     const noKeyButton = button('不使用密钥', toggleNoKey);
@@ -187,8 +183,11 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         if (policy?.mode === 'none') { binding = null; explicitlyNoKey = true; }
         const entry = binding && secret_state[binding.key]?.find(item => item.id === binding.id);
         keyText.textContent = binding ? entry ? `${secretName(binding.key)}：${entry.label || '未命名密钥'}` : '保存的密钥已删除，请重新选择' : explicitlyNoKey && source.value === 'custom' ? '不发送密钥' : source.value === 'custom' ? '请选择密钥，或明确选择不使用密钥' : creating ? '未绑定密钥：沿用此来源当前选中的密钥' : '沿用此来源当前选中的密钥';
+        const addressChanged = entry && source.value === 'custom' && endpoint.value !== keySelectionRoot
+            && !sameCustomEndpoint(endpoint.value, keySelectionRoot);
+        if (addressChanged) keyText.textContent += '（API 地址已修改，保留此密钥）';
         keyText.title = keyText.textContent;
-        keyText.classList.toggle('cw-important-note', Boolean(binding && !entry || !binding && !explicitlyNoKey && source.value === 'custom'));
+        keyText.classList.toggle('cw-important-note', Boolean(addressChanged || binding && !entry || !binding && !explicitlyNoKey && source.value === 'custom'));
         noKeyButton.hidden = source.value !== 'custom';
         noKeyButton.disabled = Boolean(policy?.required || policy?.mode === 'none');
         noKeyButton.classList.toggle('active', Boolean(explicitlyNoKey));
@@ -245,7 +244,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                 },
                 onNone: canToggleNone ? toggleNoKey : null, isNone: () => Boolean(explicitlyNoKey),
                 isChosen: entry => binding?.key === entry.key && binding.id === entry.id, onChoose: entry => {
-                    binding = { key: entry.key, id: entry.id }; approvalRoot = endpoint.value; explicitlyNoKey = false; keyBeforeNone = null; renderKey();
+                    binding = { key: entry.key, id: entry.id }; keySelectionRoot = endpoint.value; explicitlyNoKey = false; keyBeforeNone = null; renderKey();
                 } });
         } catch (error) { onError(error); }
     }), noKeyButton]));
@@ -324,6 +323,22 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         refreshModelSuggestions();
         refreshModelLoading();
     }
+    async function confirmCustomCredential(credential, action) {
+        const reason = customCredentialApprovalReason(credential, keySelectionRoot, original['custom-connection']?.credential);
+        if (!reason || credentialApprovals.has(JSON.stringify(credential))) return true;
+        const title = reason === 'address-changed' ? '在新 API 地址使用所选密钥？' : '在此 HTTP 地址使用所选密钥？';
+        const content = element('div', {}, [
+            element('h3', { text: title }),
+            element('p', { text: credential.endpoint, class: 'cw-field-note' }),
+            element('p', { text: action === 'save' ? '保存后，此方案的请求将使用所选密钥访问这个地址。' : '拉取模型会向这个地址发送所选密钥。' }),
+            ...(credential.endpoint.startsWith('http:') ? [element('p', { text: 'HTTP 不加密，请确认这是你信任的本机或局域网 API 地址。' })] : []),
+        ]);
+        const popup = new Popup(content, POPUP_TYPE.CONFIRM, null, themedPopupOptions({
+            okButton: action === 'save' ? '确认并保存' : '确认并拉取', cancelButton: '取消', defaultResult: POPUP_RESULT.NEGATIVE,
+        }));
+        return await popup.show() === POPUP_RESULT.AFFIRMATIVE;
+    }
+
     const canFetchModels = () => supportsModelDiscovery(source.value);
     const fetchModels = button('拉取模型', async () => {
         if (modelController && !modelController.signal.aborted) return;
@@ -353,14 +368,13 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                 const headers = customParameters.custom_include_headers;
                 validateParameters({ custom_include_headers: headers });
                 const credential = binding ? approvedCredential(binding.key, binding.id, apiRoot) : { mode: 'none' };
-                const previous = original['custom-connection']?.credential;
-                const approved = previous?.mode === 'reference' && previous.key === binding?.key && previous.id === binding?.id && previous.endpoint === apiRoot;
-                const approvalId = JSON.stringify(credential);
-                if (binding && apiRoot.startsWith('http:') && !approved && !modelApprovals.has(approvalId)) {
-                    if (!await Popup.show.confirm('确认向此 HTTP 地址发送密钥？', '请确认这是你信任的本机或局域网 API 地址。', themedPopupOptions())) return;
-                    if (revision !== modelRevision || controller.signal.aborted) return;
-                    modelApprovals.add(approvalId);
+                if (!await confirmCustomCredential(credential, 'fetch')) {
+                    if (revision === modelRevision && !controller.signal.aborted) setModelStatus('已取消拉取，所选密钥未变更。');
+                    return;
                 }
+                if (revision !== modelRevision || controller.signal.aborted) return;
+                if (binding && !secret_state[binding.key]?.some(entry => entry.id === binding.id)) throw new Error('选择的密钥已删除，请重新选择。');
+                if (binding) credentialApprovals.add(JSON.stringify(credential));
                 const auth = original['custom-connection']?.auth ?? { mode: 'bearer', required: false };
                 Object.assign(request, { custom_url: apiRoot, custom_include_headers: headers,
                     custom_auth: { version: 1, auth, credential } });
@@ -422,12 +436,6 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         refreshProxyNote();
     }
     source.addEventListener('change', () => { binding = null; explicitlyNoKey = false; keyBeforeNone = null; refreshSource(); });
-    endpoint.addEventListener('input', () => {
-        if (!binding) return;
-        let same = false;
-        try { same = normalizeCustomEndpoint(endpoint.value) === normalizeCustomEndpoint(approvalRoot); } catch { /* An incomplete address cannot retain approval. */ }
-        if (!same) { binding = null; explicitlyNoKey = false; renderKey(); }
-    });
     vertexMode.addEventListener('change', () => {
         if (binding && binding.key !== sourceKey('vertexai', { vertexai_auth_mode: vertexMode.value })) binding = null;
         renderKey();
@@ -451,6 +459,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
     const onFormChange = event => {
         if (!saving && !deleting && !detachingBinding) status.textContent = '';
         if (event.target === model) refreshSaveState();
+        else if (event.target === endpoint) renderKey();
         else refreshModelContext();
     };
     controls.addEventListener('input', onFormChange);
@@ -492,14 +501,14 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                 if (!binding && !explicitlyNoKey) throw new Error('请选择密钥，或点击“不使用密钥”。');
                 if (binding && !secret_state[binding.key]?.some(entry => entry.id === binding.id)) throw new Error('选择的密钥已删除，请重新选择。');
                 const credential = binding ? approvedCredential(binding.key, binding.id, fields.custom_url) : { mode: 'none' };
-                const previousCredential = original['custom-connection']?.credential;
-                const previouslyApproved = previousCredential?.mode === 'reference' && previousCredential.key === binding?.key && previousCredential.id === binding?.id && previousCredential.endpoint === credential.endpoint;
-                if (binding && credential.endpoint.startsWith('http:') && !previouslyApproved && !modelApprovals.has(JSON.stringify(credential)) && !await Popup.show.confirm('确认向此 HTTP 地址发送密钥？', '请确认这是你信任的本机或局域网 API 地址。', themedPopupOptions())) {
-                    status.textContent = '';
+                const snapshot = assertCustomCompatibility(editedCustomSnapshot(updated, fields, credential));
+                if (!await confirmCustomCredential(credential, 'save')) {
+                    status.textContent = '未保存，所选密钥未变更。';
                     return;
                 }
                 if (inputState() !== savingState) throw new Error('方案内容已变更，请重新保存。');
-                updated['custom-connection'] = assertCustomCompatibility(editedCustomSnapshot(updated, fields, credential));
+                if (binding && !secret_state[binding.key]?.some(entry => entry.id === binding.id)) throw new Error('选择的密钥已删除，请重新选择。');
+                updated['custom-connection'] = snapshot;
                 updated['api-url'] = fields.custom_url;
                 updated['prompt-post-processing'] = fields.custom_prompt_post_processing;
             } else {

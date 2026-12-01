@@ -127,6 +127,20 @@ export function approvedCredential(key, id, endpoint) {
     return { mode: 'reference', key, id, endpoint: normalizeCustomEndpoint(endpoint) };
 }
 
+export function sameCustomEndpoint(left, right) {
+    try { return normalizeCustomEndpoint(left) === normalizeCustomEndpoint(right); }
+    catch { return false; }
+}
+
+/** A draft key selection isn't permission to send that key to a different API root. */
+export function customCredentialApprovalReason(credential, selectionRoot, saved) {
+    if (credential.mode !== 'reference') return null;
+    if (saved?.mode === 'reference' && saved.key === credential.key && saved.id === credential.id
+        && sameCustomEndpoint(saved.endpoint, credential.endpoint)) return null;
+    if (!sameCustomEndpoint(selectionRoot, credential.endpoint)) return 'address-changed';
+    return credential.endpoint.startsWith('http:') ? 'http' : null;
+}
+
 function profileKeyReference(profile, sourceKey) {
     const binding = keyBinding(profile);
     if (binding) return binding;
