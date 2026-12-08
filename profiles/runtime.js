@@ -1,4 +1,4 @@
-import { eventSource, saveSettings, saveSettingsDebounced, settings, getRequestHeaders, resultCheckStatus, main_api } from '../../../../../script.js';
+import { eventSource, saveSettings, saveSettingsDebounced, settings, getRequestHeaders, resultCheckStatus, main_api, getCurrentChatId } from '../../../../../script.js';
 import { cancelStatusCheck } from '../compat/status.js';
 import { event_types } from '../compat/events.js';
 import { extension_settings } from '../../../../extensions.js';
@@ -8,7 +8,9 @@ import { SECRET_KEYS, secret_state, readSecretState, rotateSecret, resolveSecret
 import { captureCustomFields, normalizeCustomEndpoint, validateCustomSnapshot, CUSTOM_CONNECTION_FIELDS } from '../compat/custom-connection.js';
 import { SlashCommandParser } from '../../../../slash-commands/SlashCommandParser.js';
 import { SlashCommandScope } from '../../../../slash-commands/SlashCommandScope.js';
-import { uuidv4, cancelDebounce } from '../../../../utils.js';
+import { uuidv4, cancelDebounce, escapeHtml } from '../../../../utils.js';
+import { getPresetManager } from '../../../../preset-manager.js';
+import { t } from '../../../../i18n.js';
 import { PROFILE_FIELD, captureMetadata, ensureNoProxyPreset, normalizeMetadata, profileSource, profileProblems, keyBinding, emptyConnectionFields, emptyCustomConnection, connectionDraftValue, draftFingerprint } from './state.js';
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
 import { rebindProfileSecret } from '../secrets/deduplication.js';
@@ -16,6 +18,19 @@ import { PROXY_AUTH_SOURCES, createUsageHistory, observeUsageRequests, requestMa
 import { readProfileGroups, isGroupableProfile as groupable, sameProfileAddress, suggestProfileGroups, modelVariant, stableGroupValue } from './groups.js';
 import { saveProfileSettings } from './persistence.js';
 import { installCustomUrlUndo } from './custom-url-undo.js';
+import { suppressUnchangedPresetRegexNotice } from './regex-notifications.js';
+
+function regexNotificationContext() {
+    const manager = getPresetManager();
+    const name = manager?.getSelectedPresetName();
+    if (!name) return null;
+    return {
+        title: t`Preset '${escapeHtml(name)}' contains enabled regex scripts`,
+        fingerprint: JSON.stringify([manager.apiId, name, getCurrentChatId(),
+            manager.readPresetExtensionField({ path: 'regex_scripts' }) ?? [],
+            extension_settings.preset_allowed_regex?.[manager.apiId]?.includes(name) ?? false]),
+    };
+}
 
 export function sourceKey(source, fields = {}) {
     if (source === 'vertexai') return fields.vertexai_auth_mode === 'full'
@@ -242,6 +257,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
     }
     async function switchConnection(action) {
         const previous = await snapshotConnection();
+        const restoreRegexNotice = suppressUnchangedPresetRegexNotice({ toasts: toastr, readContext: regexNotificationContext });
         switchingProfileDepth++;
         const releaseLegacy = pauseLegacyRequests();
         try { return await action(); }
@@ -255,7 +271,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                 throw new AggregateError([error, rollbackError], error.message + '；' + rollbackError.message);
             }
             throw error;
-        } finally { switchingProfileDepth--; releaseLegacy(); }
+        } finally { restoreRegexNotice(); switchingProfileDepth--; releaseLegacy(); }
     }
     function enqueueSwitch(action) {
         // Keep native loading, extra fields and rollback in one queue, including clearing a profile.
