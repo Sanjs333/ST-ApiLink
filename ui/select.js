@@ -97,7 +97,8 @@ export function syncPickerTheme(panel, control, { trigger, search } = {}) {
             && controlLuminance !== null && panelLuminance !== null && (controlLuminance < .179) !== (panelLuminance < .179);
         if (useControlSurface) {
             background = controlStyle.backgroundColor;
-            foreground = readableText(variable('--gr-panel-text') || controlStyle.color || foreground, background);
+            // Match the control's actual text color as well as its custom background.
+            foreground = variable('--gr-panel-text') || controlStyle.color || foreground;
         }
         const inputColor = inputStyle.color || foreground;
         const selectColor = controlStyle.color || foreground;
@@ -113,9 +114,9 @@ export function syncPickerTheme(panel, control, { trigger, search } = {}) {
             '--cw-picker-panel-fg': foreground,
             '--cw-picker-panel-bg': background,
             '--cw-picker-panel-border': variable('--gr-panel-border') || controlStyle.borderColor || drawerStyle.borderColor,
-            '--cw-picker-input-fg': useControlSurface ? readableText(inputColor, inputBackground) : inputColor,
+            '--cw-picker-input-fg': inputColor,
             '--cw-picker-input-bg': inputBackground,
-            '--cw-picker-control-fg': useControlSurface ? readableText(selectColor, selectBackground) : selectColor,
+            '--cw-picker-control-fg': selectColor,
             '--cw-picker-control-bg': selectBackground,
             '--cw-picker-hover-fg': hoverColor,
             '--cw-picker-hover-bg': readableSurface(hoverColor, [hoverBackground, background], 1),
