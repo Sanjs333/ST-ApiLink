@@ -84,12 +84,27 @@ export function syncPickerTheme(panel, control, { trigger, search } = {}) {
             return color;
         };
         const variable = name => resolve(controlStyle.getPropertyValue(name).trim());
-        const foreground = variable('--gr-panel-text') || drawerStyle.color || controlStyle.color;
-        const background = readableSurface(foreground, [variable('--gr-panel-bg'), variable('--SmartThemeBlurTintColor'), drawerStyle.backgroundColor]);
+        const backdrop = [...documentRef.querySelectorAll('.drawer-content')].map(node => windowRef.getComputedStyle(node)).find(style => style.backgroundImage !== 'none');
+        const panelBackground = variable('--gr-panel-bg');
+        let foreground = variable('--gr-panel-text') || drawerStyle.color || controlStyle.color;
+        let background = readableSurface(foreground, [panelBackground, variable('--SmartThemeBlurTintColor'), drawerStyle.backgroundColor]);
+        const controlFill = colorChannels(controlStyle.backgroundColor);
+        const controlLuminance = colorLuminance(controlStyle.backgroundColor);
+        const panelLuminance = colorLuminance(background);
+        // Some custom CSS recolors controls without updating the panel theme variables.
+        // Follow an opaque control only across a light/dark mismatch; keep explicit panel themes and images.
+        const useControlSurface = !hasVisibleColor(panelBackground) && !backdrop && controlFill && (controlFill[3] ?? 1) === 1
+            && controlLuminance !== null && panelLuminance !== null && (controlLuminance < .179) !== (panelLuminance < .179);
+        if (useControlSurface) {
+            background = controlStyle.backgroundColor;
+            foreground = readableText(variable('--gr-panel-text') || controlStyle.color || foreground, background);
+        }
         const inputColor = inputStyle.color || foreground;
         const selectColor = controlStyle.color || foreground;
         // `background` can paint an image or gradient while leaving the color layer transparent.
         const controlBackground = (color, fill) => hasVisibleColor(fill) ? fill : readableSurface(color, [background], 1);
+        const inputBackground = controlBackground(inputColor, inputStyle.backgroundColor);
+        const selectBackground = controlBackground(selectColor, controlStyle.backgroundColor);
         const hoverBackground = variable('--gr-hover-bg') || variable('--SmartThemeQuoteColor') || buttonStyle.backgroundColor || background;
         const selectedBackground = variable('--gr-selected-bg') || hoverBackground;
         const hoverColor = readableText(variable('--gr-primary-accent') || foreground, hoverBackground);
@@ -98,10 +113,10 @@ export function syncPickerTheme(panel, control, { trigger, search } = {}) {
             '--cw-picker-panel-fg': foreground,
             '--cw-picker-panel-bg': background,
             '--cw-picker-panel-border': variable('--gr-panel-border') || controlStyle.borderColor || drawerStyle.borderColor,
-            '--cw-picker-input-fg': inputColor,
-            '--cw-picker-input-bg': controlBackground(inputColor, inputStyle.backgroundColor),
-            '--cw-picker-control-fg': selectColor,
-            '--cw-picker-control-bg': controlBackground(selectColor, controlStyle.backgroundColor),
+            '--cw-picker-input-fg': useControlSurface ? readableText(inputColor, inputBackground) : inputColor,
+            '--cw-picker-input-bg': inputBackground,
+            '--cw-picker-control-fg': useControlSurface ? readableText(selectColor, selectBackground) : selectColor,
+            '--cw-picker-control-bg': selectBackground,
             '--cw-picker-hover-fg': hoverColor,
             '--cw-picker-hover-bg': readableSurface(hoverColor, [hoverBackground, background], 1),
             '--cw-picker-selected-fg': selectedColor,
@@ -115,7 +130,6 @@ export function syncPickerTheme(panel, control, { trigger, search } = {}) {
         const inputHeight = search ? inputProbe.offsetHeight : 0;
         const arrowStyle = Object.fromEntries(['backgroundImage', 'backgroundSize', 'backgroundPosition', 'borderTopWidth', 'borderRightWidth',
             'borderBottomWidth', 'borderLeftWidth', 'paddingRight'].map(property => [property, controlStyle[property]]));
-        const backdrop = [...documentRef.querySelectorAll('.drawer-content')].map(node => windowRef.getComputedStyle(node)).find(style => style.backgroundImage !== 'none');
         const backdropStyle = Object.fromEntries(['background-image', 'background-size', 'background-position', 'background-repeat']
             .map(property => [property, backdrop?.getPropertyValue(property)]));
         for (const target of [panel, trigger, search].filter(Boolean)) {
