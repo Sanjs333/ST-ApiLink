@@ -131,7 +131,7 @@ export async function init() {
         if (action === 'cancel') return false;
         if (action === 'discard') return true;
         try {
-            return Boolean(await (action === 'save-as' ? saveCurrentAsProfile() : saveCurrentConnection(current)));
+            return Boolean(await (action === 'save-as' ? saveCurrentAsProfile({ switching: true }) : saveCurrentConnection(current, { switching: true })));
         }
         catch (error) { showError(error); return false; }
     }
@@ -302,7 +302,7 @@ export async function init() {
         });
     }
 
-    async function saveCurrentConnection(current) {
+    async function saveCurrentConnection(current, { switching = false } = {}) {
         if (current) {
             const previousGroupName = runtime.groupFor(current)?.name;
             const saved = await runtime.saveCurrentToSelected();
@@ -310,41 +310,57 @@ export async function init() {
             return saved;
         }
         const draftName = runtime.newConnectionName?.();
-        if (!draftName) return saveCurrentAsProfile();
+        if (!draftName) return saveCurrentAsProfile({ switching });
         const suggestion = runtime.currentGroupSuggestion();
-        if (suggestion.groups.length > 1 && suggestion.defaultGroupId === null) {
-            return saveCurrentAsProfile({ draftName, suggestion });
+        if (suggestion.defaultGroupId === null) {
+            return saveCurrentAsProfile({ draftName, suggestion, switching });
         }
         const saved = await runtime.saveNewConnection();
-        notifyProfileCreated(saved);
+        notifyProfileSaved(saved);
         return saved;
     }
 
-    async function saveCurrentAsProfile({ draftName = null, suggestion = runtime.currentGroupSuggestion() } = {}) {
+    async function saveCurrentAsProfile({ draftName = null, suggestion = runtime.currentGroupSuggestion(), switching = false } = {}) {
         const root = element('div', { class: 'cw-dialog cw-editor cw-save-current-profile' });
+        const originalName = suggestion.sourceProfile?.name.trim();
         const name = draftName ? null : element('input', {
-            class: 'text_pole', value: runtime.newConnectionName?.() || `${sourceLabel(oai_settings.chat_completion_source)} ${getChatCompletionModel() || ''}`.trim(),
+            class: 'text_pole', value: runtime.newConnectionName?.() || `${originalName || sourceLabel(oai_settings.chat_completion_source)} ${getChatCompletionModel() || ''}`.trim(),
             autocomplete: 'off', 'aria-label': '方案名称',
         });
-        const group = element('select', { class: 'text_pole' });
+        const group = element('select', { class: 'text_pole', 'aria-label': '连接组' });
+        const groupField = field('连接组', group);
+        const source = oai_settings.chat_completion_source;
+        const address = source === 'custom' ? oai_settings.custom_url
+            : source === 'azure_openai' ? oai_settings.azure_base_url : oai_settings.reverse_proxy;
+        let suggestedGroupName = sourceLabel(source);
+        try { if (address) suggestedGroupName = new URL(address).host; } catch { suggestedGroupName = sourceLabel(source); }
+        const groupName = element('input', {
+            class: 'text_pole', value: originalName || suggestedGroupName, maxLength: 128,
+            autocomplete: 'off', 'aria-label': '连接组名称',
+        });
+        const groupNameField = field('连接组名称', groupName);
         const status = element('div', { class: 'cw-progress cw-note', role: 'status' });
-        const chooseGroup = '请选择连接组或「不分组」。';
-        function setGroupOptions(groups, groupId) {
-            const available = groupId === null || groups.some(entry => entry.id === groupId);
-            const options = [new Option('不分组', ''), ...groups.map(entry => new Option(entry.name, entry.id))];
+        const chooseGroup = '请选择连接组、新建连接组或不分组。';
+        function setGroupOptions(groups, choice) {
+            const available = choice === '' || choice === 'new' || groups.some(entry => entry.id === choice);
+            const options = [...groups.map(entry => new Option(entry.name, entry.id)),
+                new Option(groups.length ? '新建连接组…' : '创建', 'new'), new Option(groups.length ? '不分组' : '暂不分组', '')];
             if (!available) {
                 const placeholder = new Option('请选择连接组');
                 placeholder.disabled = true;
                 options.unshift(placeholder);
             }
             group.replaceChildren(...options);
-            if (available) group.value = groupId ?? '';
+            groupField.firstElementChild.textContent = groups.length ? '连接组' : '创建连接组？';
+            if (available) group.value = choice;
             else group.selectedIndex = 0;
+            groupNameField.hidden = group.value !== 'new';
+            groupName.disabled = groupNameField.hidden;
             return available;
         }
-        setGroupOptions(suggestion.groups, suggestion.defaultGroupId ?? (suggestion.groups.length > 1 ? undefined : null));
+        setGroupOptions(suggestion.groups, suggestion.defaultGroupId ?? (suggestion.groups.length ? undefined : 'new'));
         let created = null, saving = false;
-        const save = button('保存', async () => {
+        const save = button(switching ? '保存并切换' : '保存', async () => {
             if (saving) return;
             const choice = group.selectedOptions[0];
             if (!choice || choice.disabled) {
@@ -352,18 +368,19 @@ export async function init() {
                 group.focus();
                 return;
             }
-            const groupId = choice.value || null;
+            const selection = choice.value;
+            const options = selection === 'new' ? { newGroupName: groupName.value.trim() } : { groupId: selection || null };
             saving = true;
             updateSave();
             if (name) name.disabled = true;
             group.disabled = true;
+            groupName.disabled = true;
             status.textContent = '正在保存…';
             try {
-                created = await (name ? runtime.createFromCurrent(name.value.trim(), { groupId }) : runtime.saveNewConnection({ groupId }));
+                created = await (name ? runtime.createFromCurrent(name.value.trim(), options) : runtime.saveNewConnection(options));
                 root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
             } catch (error) {
-                // Keep the explicit choice on retry, and require a new choice if it is no longer compatible.
-                if (!setGroupOptions(runtime.currentGroupSuggestion().groups, groupId)) {
+                if (!setGroupOptions(runtime.currentGroupSuggestion().groups, selection)) {
                     status.textContent = `原选连接组已不可用，${chooseGroup}`;
                 } else {
                     status.textContent = error.message;
@@ -372,24 +389,32 @@ export async function init() {
                 saving = false;
                 if (name) name.disabled = false;
                 group.disabled = false;
+                groupName.disabled = group.value !== 'new';
                 updateSave();
             }
         }, '', { textOnly: true, autoDisable: false });
         function updateSave() {
-            save.disabled = saving || Boolean(name && !name.value.trim()) || group.selectedOptions[0]?.disabled !== false;
+            save.disabled = saving || Boolean(name && !name.value.trim()) || group.selectedOptions[0]?.disabled !== false
+                || (group.value === 'new' && !groupName.value.trim());
         }
         name?.addEventListener('input', () => { status.textContent = ''; updateSave(); });
-        name?.addEventListener('keydown', event => {
+        groupName.addEventListener('input', () => { status.textContent = ''; updateSave(); });
+        for (const input of [name, groupName].filter(Boolean)) input.addEventListener('keydown', event => {
             if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); event.stopPropagation(); save.click(); }
         });
-        group.addEventListener('change', () => { status.textContent = ''; updateSave(); });
+        group.addEventListener('change', () => {
+            status.textContent = '';
+            groupNameField.hidden = group.value !== 'new';
+            groupName.disabled = groupNameField.hidden;
+            updateSave();
+        });
         root.append(element('h3', { text: draftName ? '选择连接组' : '保存当前连接为新方案' }),
             name ? field('方案名称', name) : element('p', { text: `方案名称：${draftName}` }),
-            field('连接组', group), status,
+            groupField, groupNameField, status,
             element('div', { class: 'cw-footer' }, [save]));
         updateSave();
         await dialog(root, { okButton: '取消', onClosing: () => !saving || Boolean(created) });
-        if (created) notifyProfileCreated(created, name ? '当前连接已保存为新方案。' : undefined);
+        if (created) notifyProfileSaved(created, name ? '当前连接已保存为新方案。' : undefined);
         return created;
     }
 

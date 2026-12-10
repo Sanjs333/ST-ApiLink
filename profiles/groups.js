@@ -98,14 +98,19 @@ export function suggestProfileGroups(profile, records, groups, proxyPresets = []
         return address.address || address.nativeSource ? address : null;
     };
     const address = fixedAddress(profile);
-    if (!address) return { groups: [], defaultGroupId: null };
+    if (!address) return { groups: [], defaultGroupId: null, sourceProfile: null };
+    const sameAddressProfiles = records.filter(entry => {
+        const entryAddress = fixedAddress(entry);
+        return typeof entry.name === 'string' && entry.name.trim() && entryAddress && equalProfileAddresses(address, entryAddress);
+    });
+    const sourceProfile = sameAddressProfiles.find(entry => entry.id === preferredProfileId) ?? sameAddressProfiles[0] ?? null;
     const indexed = new Map(records.map(entry => [entry.id, entry]));
     const matching = groups.filter(group => group.profileIds.length && group.profileIds.every(id => {
         const memberAddress = fixedAddress(indexed.get(id));
         return memberAddress && equalProfileAddresses(address, memberAddress);
     }));
     const preferred = matching.find(group => group.profileIds.includes(preferredProfileId));
-    return { groups: matching, defaultGroupId: preferred?.id ?? (matching.length === 1 ? matching[0].id : null) };
+    return { groups: matching, defaultGroupId: preferred?.id ?? (matching.length === 1 ? matching[0].id : null), sourceProfile };
 }
 
 export function modelVariant(profile, { model, name, id }) {

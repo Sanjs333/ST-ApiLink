@@ -1,9 +1,9 @@
 import { eventSource, saveSettings, saveSettingsDebounced, settings, getRequestHeaders, resultCheckStatus, main_api, getCurrentChatId } from '../../../../../script.js';
-import { cancelStatusCheck } from '../compat/status.js';
+import { cancelStatusCheck, statusCheckSignal } from '../compat/status.js';
 import { event_types } from '../compat/events.js';
 import { extension_settings } from '../../../../extensions.js';
 import { oai_settings, proxies, getChatCompletionModel, settingsToUpdate } from '../../../../openai.js';
-import { restoreCustomConnection, refreshCustomConnection, bindCustomCredential, connectChatCompletion, supportsNativeCustom, pauseLegacyRequests, assertCustomCompatibility } from '../compat/host.js';
+import { restoreCustomConnection, refreshCustomConnection, bindCustomCredential, connectChatCompletion, supportsNativeCustom, pauseLegacyRequests, beginProfileConnectionTransition, assertCustomCompatibility } from '../compat/host.js';
 import { SECRET_KEYS, secret_state, readSecretState, rotateSecret, resolveSecretKey } from '../../../../secrets.js';
 import { captureCustomFields, normalizeCustomEndpoint, validateCustomSnapshot, CUSTOM_CONNECTION_FIELDS } from '../compat/custom-connection.js';
 import { SlashCommandParser } from '../../../../slash-commands/SlashCommandParser.js';
@@ -19,6 +19,7 @@ import { readProfileGroups, isGroupableProfile as groupable, sameProfileAddress,
 import { saveProfileSettings } from './persistence.js';
 import { installCustomUrlUndo } from './custom-url-undo.js';
 import { suppressUnchangedPresetRegexNotice } from './regex-notifications.js';
+import { createConnectionStatusCheck } from './connection-status.js';
 
 function regexNotificationContext() {
     const manager = getPresetManager();
@@ -70,6 +71,9 @@ function indexProfiles(records) {
 
 export function createProfileRuntime({ models, onError = console.error, onChange = () => {}, onBeforeSwitch = null }) {
     let disposed = false;
+    const connectionStatus = createConnectionStatusCheck({
+        connect: connectChatCompletion, cancel: cancelStatusCheck, reset: resultCheckStatus, getSignal: statusCheckSignal,
+    });
     let authored = false;
     let batchDepth = 0, pendingSync = false;
     let lastApplyError = null;
@@ -228,7 +232,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
     }
     async function restoreConnection(previous) {
         loadRevision++;
-        cancelStatusCheck('Connection profile rollback');
+        connectionStatus.cancel('Connection profile rollback');
         try {
             if (await command('api') !== previous.api) await command('api', previous.api, { connect: 'false' });
             for (const { key, id } of previous.credentials) {
@@ -654,7 +658,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         if (key) $(key === SECRET_KEYS.OPENROUTER ? '.api_key_openrouter' : '#' + key).val('');
         if (source === 'vertexai') $('#vertexai_service_account_json').val('');
         refreshCustomConnection();
-        cancelStatusCheck('Connection profile cleared');
+        connectionStatus.cancel('Connection profile cleared');
         resultCheckStatus();
         saveSettingsDebounced();
     }
@@ -769,9 +773,13 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         },
         validate,
         problems: profile => profileProblems(profile, secret_state, sourceKey(profileSource(profile), profile[PROFILE_FIELD]?.fields)),
-        async create(name, { verifyPersistence = false, groupId, checkDraftChanges = false } = {}) {
+        async create(name, { verifyPersistence = false, groupId, newGroupName, checkDraftChanges = false } = {}) {
             if (main_api !== 'openai') throw new Error('请先选择聊天补全，再保存连接方案。');
             if (!name.trim() || profiles().some(profile => profile.name === name.trim())) throw new Error('请输入未使用的方案名称。');
+            if (verifyPersistence && newGroupName !== undefined) {
+                if (savingGroup) throw new Error('连接组正在保存，请稍后再试。');
+                newGroupName = checkGroupName(newGroupName);
+            }
             const previousSelection = extension_settings.connectionManager?.selectedProfile ?? null;
             const previousBaseline = draftBaseline;
             const previousNewName = newDraftName;
@@ -779,9 +787,13 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             const previousDraft = verifyPersistence ? snapshotDraftSettings() : null;
             const proxyPlan = verifyPersistence ? prepareDraftProxy(name.trim()) : null;
             const originalIds = new Set(profiles().map(profile => profile.id));
-            let profile, previousGroups, savedDraft, nextGroups = null;
+            let profile, previousGroups, savedDraft, nextGroups = null, ownsGroupSave = false;
             if (verifyPersistence) verifiedCreationDepth++;
             try {
+                if (verifyPersistence && newGroupName !== undefined) {
+                    savingGroup = true;
+                    ownsGroupSave = true;
+                }
                 projectDraftProxy(proxyPlan);
                 // Projecting the preset for the same live URL is part of the save, not a draft edit.
                 if (checkDraftChanges) savedDraft = captureDraft();
@@ -794,7 +806,16 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                     if (proxyPlan.proxy.mode === 'preset') profile.proxy = proxyPlan.proxy.name;
                     profile.exclude = (profile.exclude ?? []).filter(field => field !== 'proxy');
                 }
-                if (verifyPersistence && groupId !== null) {
+                if (verifyPersistence && newGroupName !== undefined) {
+                    if (!groupable(profile) || !sameProfileAddress(profile, profile, proxies)) throw new Error('请先保存完整、有效的连接地址再创建连接组。');
+                    const list = groups();
+                    const original = profiles().find(entry => entry.id === previousSelection);
+                    const profileIds = [profile.id];
+                    if (original && groupable(original) && !groupFor(original) && sameProfileAddress(original, profile, proxies)) profileIds.unshift(original.id);
+                    previousGroups = groupSettings().groups;
+                    nextGroups = [...list, { id: uuidv4(), name: checkGroupName(newGroupName), profileIds }];
+                    groupSettings().groups = nextGroups;
+                } else if (verifyPersistence && groupId !== null) {
                     const list = groups();
                     const suggestion = suggestProfileGroups(profile, profiles(), list, proxies, previousSelection);
                     if (groupId !== undefined && !suggestion.groups.some(group => group.id === groupId)) {
@@ -807,6 +828,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                         nextGroups = list.map(group => group.id === targetId
                             ? { ...group, profileIds: [...group.profileIds, profile.id] } : group);
                         savingGroup = true;
+                        ownsGroupSave = true;
                         groupSettings().groups = nextGroups;
                     }
                 }
@@ -830,7 +852,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                 }
                 throw error;
             } finally {
-                if (nextGroups) savingGroup = false;
+                if (ownsGroupSave) savingGroup = false;
                 if (verifyPersistence) verifiedCreationDepth--;
             }
             if (checkDraftChanges) {
@@ -844,8 +866,8 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             syncProfileList();
             return profile;
         },
-        createFromCurrent(name, { groupId } = {}) { return runtime.create(name, { verifyPersistence: true, groupId }); },
-        async saveNewConnection({ groupId } = {}) {
+        createFromCurrent(name, { groupId, newGroupName } = {}) { return runtime.create(name, { verifyPersistence: true, groupId, newGroupName }); },
+        async saveNewConnection({ groupId, newGroupName } = {}) {
             if (savingNewConnection) throw new Error('新连接方案正在保存，请稍后再试。');
             const name = validateNewConnectionName(newDraftName);
             if (selected()) throw new Error('当前已有选中的连接方案，请另存为新方案。');
@@ -860,7 +882,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                 if (snapshot.credential.mode === 'reference' && !secret_state[snapshot.credential.key]?.some(entry => entry.id === snapshot.credential.id)) throw new Error('所选密钥已不存在，请重新选择。');
             }
             savingNewConnection = true;
-            try { return await runtime.create(name, { verifyPersistence: true, groupId, checkDraftChanges: true }); }
+            try { return await runtime.create(name, { verifyPersistence: true, groupId, newGroupName, checkDraftChanges: true }); }
             finally { savingNewConnection = false; }
         },
         /** Save the editor's complete tuple independently of the live connection and selected profile. */
@@ -953,15 +975,22 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                     }
                 }
                 lastApplyError = null;
-                cancelStatusCheck('Switching connection profile');
-                await command('profile', profile.name);
-                if (lastApplyError?.id === profile.id) throw lastApplyError.error;
-                if (selected()?.id !== profile.id) throw new Error('方案未能加载，请检查它保存的来源和密钥。');
-                if (!supportsNativeCustom) await connectChatCompletion();
+                connectionStatus.cancel('Switching connection profile');
+                const release = profile.mode === 'cc' ? beginProfileConnectionTransition() : () => {};
+                try {
+                    await command('profile', profile.name);
+                    if (lastApplyError?.id === profile.id) throw lastApplyError.error;
+                    if (selected()?.id !== profile.id) throw new Error('方案未能加载，请检查它保存的来源和密钥。');
+                    release(!profile['custom-connection']?.excluded);
+                }
+                finally { release(); }
                 clearNewConnectionName();
                 markClean();
                 onChange();
                 return true;
+            }).then(result => {
+                if (result && profile.mode === 'cc') connectionStatus.start();
+                return result;
             });
         },
         async deselect({ skipUnsavedCheck = false } = {}) {
@@ -969,6 +998,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             if (!await allowSwitch(null, skipUnsavedCheck)) return false;
             return switchConnection(async () => {
                 lastApplyError = null;
+                connectionStatus.cancel('Clearing connection profile');
                 await command('profile', '<None>');
                 if (lastApplyError) throw lastApplyError.error;
                 if (selected()) throw new Error('未能退出当前方案，请重试。');
@@ -1262,6 +1292,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         reconnect: connectChatCompletion,
         cleanup() {
             disposed = true; credentialBeforeNone = null; stopRequestObserver(); usage.cleanup();
+            connectionStatus.cleanup();
             for (const remove of listeners) remove();
             if (groups().some(group => group.profileIds.length)) syncProfileList(true);
         },

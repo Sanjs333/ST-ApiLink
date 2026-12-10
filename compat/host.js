@@ -67,6 +67,18 @@ export async function connectChatCompletion() {
     button.click();
 }
 export function pauseLegacyRequests() { return legacy?.pause() ?? (() => {}); }
+export function beginProfileConnectionTransition() {
+    if (typeof openai.beginCustomConnectionTransition !== 'function' || typeof openai.commitCustomConnection !== 'function') return () => {};
+    const oldProviderId = openai.oai_settings.custom_provider_state?.active?.provider?.id ?? null;
+    const release = openai.beginCustomConnectionTransition();
+    let released = false;
+    return (commit = false) => {
+        if (released) return;
+        released = true;
+        release();
+        if (commit) openai.commitCustomConnection(oldProviderId);
+    };
+}
 export function assertCustomCompatibility(snapshot) { return legacy ? legacy.assertSupported(snapshot) : snapshot; }
 
 export function installHostCompatibility() {
