@@ -11,7 +11,7 @@ import { SlashCommandScope } from '../../../../slash-commands/SlashCommandScope.
 import { uuidv4, cancelDebounce, escapeHtml } from '../../../../utils.js';
 import { getPresetManager } from '../../../../preset-manager.js';
 import { t } from '../../../../i18n.js';
-import { PROFILE_FIELD, captureMetadata, ensureNoProxyPreset, normalizeMetadata, profileSource, profileProblems, keyBinding, emptyConnectionFields, emptyCustomConnection, connectionDraftValue, draftFingerprint } from './state.js';
+import { PROFILE_FIELD, captureMetadata, ensureNoProxyPreset, normalizeMetadata, profileSource, profileProblems, keyBinding, sameCustomEndpoint, emptyConnectionFields, emptyCustomConnection, connectionDraftValue, draftFingerprint } from './state.js';
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
 import { rebindProfileSecret } from '../secrets/deduplication.js';
 import { PROXY_AUTH_SOURCES, createUsageHistory, observeUsageRequests, requestMatchesConnection } from './usage.js';
@@ -69,7 +69,7 @@ function indexProfiles(records) {
     return indexed;
 }
 
-export function createProfileRuntime({ models, onError = console.error, onChange = () => {}, onBeforeSwitch = null }) {
+export function createProfileRuntime({ models, onError = console.error, onChange = () => {}, onBeforeSwitch = null, hasPendingChanges = () => false }) {
     let disposed = false;
     const connectionStatus = createConnectionStatusCheck({
         connect: connectChatCompletion, cancel: cancelStatusCheck, reset: resultCheckStatus, getSignal: statusCheckSignal,
@@ -174,6 +174,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         if (created) saveSettingsDebounced();
         return name;
     };
+    const activeSecretId = key => secret_state[key]?.find(entry => entry.active)?.id;
     const currentCredential = () => {
         if (oai_settings.chat_completion_source === 'custom' && oai_settings.custom_provider_state?.active) {
             const binding = oai_settings.custom_provider_state.active.credential;
@@ -183,7 +184,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         }
         // Resolve Vertex from this connection's auth mode; older hosts resolve only the Express key.
         const key = main_api === 'openai' ? sourceKey(oai_settings.chat_completion_source, oai_settings) ?? resolveSecretKey() : resolveSecretKey();
-        const id = secret_state[key]?.find(entry => entry.active)?.id;
+        const id = activeSecretId(key);
         return id ? { key, id } : null;
     };
     const currentProxy = () => {
@@ -337,14 +338,24 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         }
         if (plan?.node) plan.node.value = plan.previousValue;
     };
-    const captureDraft = () => draftFingerprint(connectionDraftValue({ mainApi: main_api, metadata: capture(), reverseProxy: oai_settings.reverse_proxy, proxyPassword: oai_settings.proxy_password, customState: oai_settings.custom_provider_state?.active }));
+    const captureDraft = () => {
+        const draft = connectionDraftValue({ mainApi: main_api, metadata: capture(), reverseProxy: oai_settings.reverse_proxy, proxyPassword: oai_settings.proxy_password, customState: oai_settings.custom_provider_state?.active });
+        const key = sourceKey(draft.source, draft.fields);
+        return { fingerprint: draftFingerprint(draft), credential: draft.credential, custom: draft.custom,
+            endpoint: draft.fields.custom_url, key, activeId: activeSecretId(key) };
+    };
     const markClean = () => { try { draftBaseline = captureDraft(); } catch { draftBaseline = null; } };
-    const hasUnsavedChanges = () => { try { return newDraftName !== null || draftBaseline !== captureDraft(); } catch { return true; } };
+    const hasConnectionChanges = () => { try { return newDraftName !== null || draftBaseline?.fingerprint !== captureDraft().fingerprint; } catch { return true; } };
+    const hasUnsavedChanges = () => hasPendingChanges() || hasConnectionChanges();
+    const hasCredentialChanges = () => {
+        const current = currentCredential(), saved = draftBaseline?.credential;
+        return current?.key !== saved?.key || current?.id !== saved?.id;
+    };
     markClean();
     function getUsageProfileId(data, reference) {
         const profile = selected();
         const custom = profile?.['custom-connection'];
-        if (main_api !== 'openai' || profile?.mode !== 'cc' || switchingProfileDepth || verifiedCreationDepth || hasUnsavedChanges()
+        if (main_api !== 'openai' || profile?.mode !== 'cc' || switchingProfileDepth || verifiedCreationDepth || hasConnectionChanges()
             || profile.exclude?.includes('api') || profile.exclude?.includes('model') || custom?.excluded) return null;
         const connection = capture();
         const savedModel = custom?.settings?.custom_model ?? profile[PROFILE_FIELD]?.model ?? profile.model;
@@ -419,6 +430,36 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         try { restoreCustomConnection(snapshot, reason); }
         catch (error) { if (released && state?.active === base) state.active.credential = oldCredential; throw error; }
         onChange();
+    }
+    async function restoreDraftCredential() {
+        const original = draftBaseline;
+        if (!original || !hasCredentialChanges() || main_api !== 'openai') return;
+        const source = oai_settings.chat_completion_source;
+        const key = sourceKey(source, oai_settings);
+        const oldId = original.key === key ? original.activeId : null;
+        if (oldId && oldId !== activeSecretId(key) && secret_state[key]?.some(entry => entry.id === oldId)) {
+            const release = pauseLegacyRequests();
+            try {
+                await rotateSecret(key, oldId);
+                if (activeSecretId(key) !== oldId) throw new Error('未能恢复之前启用的密钥，请重试切换。');
+            } finally { release(); }
+        }
+        const active = source === 'custom' && oai_settings.custom_provider_state?.active;
+        if (!active || active.auth.mode === 'none') return;
+        const previous = original.custom;
+        const unbound = { mode: 'unbound' };
+        let credential = previous?.provider === (active.provider?.id ?? null) ? previous.credential : unbound;
+        if (credential.mode === 'reference' && !secret_state[credential.key]?.some(entry => entry.id === credential.id)) {
+            credential = unbound;
+        }
+        if (credential.mode === 'legacy-custom' && credential.id
+            && (!sameCustomEndpoint(original.endpoint, oai_settings.custom_url) || activeSecretId(SECRET_KEYS.CUSTOM) !== credential.id)) {
+            credential = unbound;
+        }
+        try {
+            validateCustomSnapshot({ version: 1, settings: captureCustomFields(oai_settings, true), ...active, credential });
+        } catch { credential = unbound; }
+        applyCustomCredential(credential, 'edit');
     }
     function enableNoKey() {
         const base = customBase();
@@ -750,7 +791,17 @@ export function createProfileRuntime({ models, onError = console.error, onChange
     const runtime = {
         profiles, selected, capture, currentCredential, currentProxy, noProxyName, syncProfileList, isNoKey, keyContext, toggleNoKey, usage,
         groups, groupFor, createGroup, assignGroup, currentGroupSuggestion,
-        hasUnsavedChanges, newConnectionName, validateNewConnectionName, isSwitching: () => pendingSwitches > 0,
+        hasUnsavedChanges, hasCredentialChanges, restoreDraftCredential, newConnectionName, validateNewConnectionName, isSwitching: () => pendingSwitches > 0,
+        isCredentialInUse({ key, id }) {
+            const current = currentCredential();
+            if (current?.key === key && current.id === id) return true;
+            const state = oai_settings.custom_provider_state;
+            return [state?.active, state?.manual, ...Object.values(state?.drafts ?? {})].some(slot => {
+                const credential = slot?.credential;
+                return credential?.id === id && (credential.mode === 'reference' && credential.key === key
+                    || credential.mode === 'legacy-custom' && key === SECRET_KEYS.CUSTOM);
+            });
+        },
         groupCandidates(profile) {
             const base = typeof profile === 'string' ? profiles().find(entry => entry.id === profile) : profile;
             if (!groupable(base)) return [];

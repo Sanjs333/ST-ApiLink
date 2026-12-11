@@ -5,7 +5,7 @@ import { extension_settings } from '../../../extensions.js';
 import { oai_settings, proxies, getChatCompletionModel } from '../../../openai.js';
 import { refreshCustomConnection, installHostCompatibility } from './compat/host.js';
 import { yaml } from './compat/libraries.js';
-import { secret_state, rotateSecret } from '../../../secrets.js';
+import { SECRET_KEYS, secret_state, rotateSecret } from '../../../secrets.js';
 import { validateCustomSnapshot, captureCustomFields } from './compat/custom-connection.js';
 import { addLocaleData, getCurrentLocale, translate } from '../../../i18n.js';
 import { installApiSelects } from './native/api-selects.js';
@@ -13,12 +13,15 @@ import { installCustomModels, CUSTOM_MODEL_SOURCES } from './models/custom.js';
 import { createProfileRuntime, sourceKey, isDispatchingProfile } from './profiles/runtime.js';
 import { createProfilePlaceholder, createProfileSelectionHandler } from './profiles/selection.js';
 import { createSecretManager, secretName, MANAGED_SECRET_KEYS } from './secrets/manager.js';
+import { readSecretState, writeSecret } from './compat/secrets.js';
+import { createConnectionSecretDraft } from './secrets/connection-draft.js';
+import { requestSecretJson } from './secrets/scanner.js';
 import { editProfile, sourceLabel } from './profiles/editor.js';
 import { element, button, dialog, field, searchInput, notify, showError, installNativeSizing } from './ui/common.js';
 import { continuousList, createUsageControls, bindListRow } from './ui/lists.js';
 import { selectedProfiles, profileDeletionKeys } from './profiles/state.js';
 import { indexDuplicateProfiles } from './profiles/duplicates.js';
-import { confirmProfileDeletion, confirmUnsavedProfileSwitch } from './profiles/dialogs.js';
+import { confirmProfileDeletion, confirmUnsavedProfileSwitch, confirmSecretProfileSwitch } from './profiles/dialogs.js';
 import { removeProfilesWithKeys } from './profiles/removal.js';
 import { localizeOwnNodes, installConnectionDetailsLocalization } from './native/localization.js';
 import { API_LOCALE, installApiLocalization } from './native/api-localization.js';
@@ -82,10 +85,28 @@ export async function init() {
     const keyInputAttributes = new Map();
     const keyToolbarRows = new Set();
     const nativeProfileControls = new Map();
-    const runtime = createProfileRuntime({ models, onError: showError, onBeforeSwitch: beforeProfileSwitch, onChange: () => { renderStatus(); managerRender?.(); } });
+    let secretDraft = null;
+    const runtime = createProfileRuntime({ models, onError: showError, onBeforeSwitch: beforeProfileSwitch,
+        hasPendingChanges: () => secretDraft?.hasPending() ?? false, onChange: () => { renderStatus(); managerRender?.(); } });
     const profilePlaceholder = createProfilePlaceholder({ getDraftName: runtime.newConnectionName });
     removers.push(installConnectionDetailsLocalization({ locale, getProfile: () => runtime.selected() }));
     const vault = createSecretManager(runtime);
+    secretDraft = createConnectionSecretDraft({
+        runtime, getSecrets: () => secret_state, resolveSourceKey: sourceKey, write: writeSecret,
+        readVault: () => requestSecretJson('read', { headers: getRequestHeaders() }), refresh: readSecretState,
+        remove: async (key, id) => { await vault.remove(key, id); await eventSource.emit(event_types.SECRET_DELETED, key); },
+        getInput: () => {
+            if (main_api !== 'openai') return null;
+            const key = sourceKey(oai_settings.chat_completion_source, oai_settings);
+            if (!MANAGED_SECRET_KEYS.includes(key) || key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT) return null;
+            const input = document.querySelector(`#rm_api_block input#${key}`)
+                ?? document.querySelector(`#openai_settings input.${key}`);
+            return input ? { key, input } : null;
+        },
+        setInputValue: (input, value) => { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); },
+        onNotice: (message, type) => notify(message, { type, detailed: true }),
+    });
+    removers.push(secretDraft.cleanup);
     let stopped = false;
     let pendingProfileSwitch = false;
     let pendingProfileSave = false;
@@ -127,11 +148,23 @@ export async function init() {
     }
 
     async function beforeProfileSwitch({ current, target }) {
-        const action = await confirmUnsavedProfileSwitch({ current, target, draftName: runtime.newConnectionName?.() });
+        const keyChange = main_api === 'openai' && current?.mode === 'cc' ? secretDraft.describe(current) : null;
+        const choice = keyChange?.changed
+            ? await confirmSecretProfileSwitch({ current, target, ...keyChange })
+            : { action: await confirmUnsavedProfileSwitch({ current, target, draftName: runtime.newConnectionName?.() }) };
+        const { action, deletePrevious = false } = choice;
         if (action === 'cancel') return false;
-        if (action === 'discard') return true;
         try {
-            return Boolean(await (action === 'save-as' ? saveCurrentAsProfile({ switching: true }) : saveCurrentConnection(current, { switching: true })));
+            if (action === 'discard') {
+                await withProfileSave(async () => {
+                    secretDraft.discard();
+                    if (keyChange?.changed) await runtime.restoreDraftCredential();
+                });
+                return true;
+            }
+            const saved = await withProfileSave(() => action === 'save-as' ? saveCurrentAsProfile({ switching: true })
+                : saveCurrentConnection(current, { switching: true, previousKey: deletePrevious ? keyChange?.previous : null }));
+            return Boolean(saved);
         }
         catch (error) { showError(error); return false; }
     }
@@ -302,10 +335,14 @@ export async function init() {
         });
     }
 
-    async function saveCurrentConnection(current, { switching = false } = {}) {
+    async function saveCurrentConnection(current, { switching = false, previousKey = null } = {}) {
         if (current) {
+            if (runtime.selected()?.id !== current.id) throw new Error('当前配置已切换，请重新保存。');
             const previousGroupName = runtime.groupFor(current)?.name;
+            if (current.mode === 'cc') await secretDraft.prepare(current.name);
+            if (runtime.selected()?.id !== current.id) throw new Error('当前配置已切换，请重新保存。');
             const saved = await runtime.saveCurrentToSelected();
+            if (previousKey) await secretDraft.removePrevious(previousKey, saved);
             notifyProfileUpdated(saved, previousGroupName);
             return saved;
         }
@@ -315,6 +352,7 @@ export async function init() {
         if (suggestion.defaultGroupId === null) {
             return saveCurrentAsProfile({ draftName, suggestion, switching });
         }
+        await secretDraft.prepare(draftName);
         const saved = await runtime.saveNewConnection();
         notifyProfileSaved(saved);
         return saved;
@@ -377,6 +415,7 @@ export async function init() {
             groupName.disabled = true;
             status.textContent = '正在保存…';
             try {
+                await secretDraft.prepare(name ? name.value.trim() : draftName);
                 created = await (name ? runtime.createFromCurrent(name.value.trim(), options) : runtime.saveNewConnection(options));
                 root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
             } catch (error) {
@@ -787,10 +826,42 @@ export async function init() {
         renderStatus();
     }
 
+    async function withProfileSave(action) {
+        pendingProfileSave = true;
+        const api = document.getElementById('rm_api_block');
+        const wasInert = api?.inert;
+        if (api) api.inert = true;
+        const release = () => {
+            if (releaseApiSave !== release) return;
+            if (api) api.inert = wasInert;
+            releaseApiSave = null;
+        };
+        releaseApiSave = release;
+        renderStatus();
+        try { return await action(); }
+        finally {
+            release();
+            pendingProfileSave = false;
+            renderStatus();
+        }
+    }
+
     function captureClick(event) {
         if (stopped) return;
-        if ((pendingProfileSave || runtime.isSwitching()) && event.target.closest?.('#update_connection_profile, #create_connection_profile, #edit_connection_profile, #reload_connection_profile, #delete_connection_profile')) {
+        const busy = pendingProfileSwitch || pendingProfileSave || runtime.isSwitching();
+        if (busy && event.target.closest?.('#update_connection_profile, #create_connection_profile, #edit_connection_profile, #reload_connection_profile, #delete_connection_profile')) {
             event.preventDefault(); event.stopImmediatePropagation(); return;
+        }
+        const connect = event.target.closest?.('#api_button_openai');
+        const current = runtime.selected();
+        if (connect && current?.mode === 'cc' && secretDraft.hasPending()) {
+            event.preventDefault(); event.stopImmediatePropagation();
+            if (busy) return;
+            void guarded(async () => {
+                await withProfileSave(() => secretDraft.prepare(current.name));
+                if (!stopped && runtime.selected()?.id === current.id) connect.click();
+            })();
+            return;
         }
         const manager = event.target.closest?.('.manage-api-keys');
         if (manager && manager.closest('#rm_api_block') && MANAGED_SECRET_KEYS.includes(manager.dataset.key)) {
@@ -800,21 +871,12 @@ export async function init() {
         }
         if (event.target.closest?.('#create_connection_profile') && main_api === 'openai') {
             event.preventDefault(); event.stopImmediatePropagation();
-            if (!pendingProfileSwitch && !pendingProfileSave) void guarded(saveCurrentAsProfile)();
+            void guarded(saveCurrentAsProfile)();
             return;
         }
         if (event.target.closest?.('#update_connection_profile') && main_api === 'openai' && (!runtime.selected() || runtime.selected()?.mode === 'cc')) {
             event.preventDefault(); event.stopImmediatePropagation();
-            if (pendingProfileSwitch || pendingProfileSave) return;
-            pendingProfileSave = true; renderStatus();
-            const api = document.getElementById('rm_api_block');
-            const wasInert = api?.inert;
-            if (api) api.inert = true;
-            releaseApiSave = () => { if (api) api.inert = wasInert; releaseApiSave = null; };
-            void guarded(async () => {
-                try { await saveCurrentConnection(runtime.selected()); }
-                finally { releaseApiSave?.(); pendingProfileSave = false; renderStatus(); }
-            })();
+            void guarded(() => withProfileSave(() => saveCurrentConnection(runtime.selected())))();
             return;
         }
         if (event.target.closest?.('#delete_connection_profile') && runtime.selected()) {
@@ -823,7 +885,6 @@ export async function init() {
         }
         if (event.target.closest?.('#reload_connection_profile') && runtime.selected()) {
             event.preventDefault(); event.stopImmediatePropagation();
-            if (pendingProfileSwitch) return;
             const current = runtime.selected();
             pendingProfileSwitch = true;
             void guarded(async () => {
@@ -837,6 +898,7 @@ export async function init() {
             void guarded(() => editSavedProfile(runtime.selected()))();
         }
     }
+
     function captureChange(event) {
         if (event.target.id === 'connection_profiles') {
             selectProfileFromControl(event);

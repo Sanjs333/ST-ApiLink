@@ -56,3 +56,27 @@ export async function confirmUnsavedProfileSwitch({ current = null, target = nul
     if (result === POPUP_RESULT.CUSTOM3) return 'discard';
     return 'cancel';
 }
+
+/** Cancel explicitly discards edits; Escape or dismissing the popup keeps the current connection. */
+export async function confirmSecretProfileSwitch({ current, target, previous = null, shared = false }) {
+    const root = element('div', { class: 'cw-dialog cw-editor cw-delete-confirm' });
+    const checkbox = element('input', {
+        type: 'checkbox', checked: false, disabled: !previous || shared,
+    });
+    const currentName = current.name || '未命名配置';
+    const next = target && target.id === current.id ? '重新加载当前配置' : `切换到「${target?.name || '空白连接'}」`;
+    root.append(element('h3', { text: '切换前保存密钥？' }),
+        element('p', { text: `「${currentName}」的密钥有改动。是否保存当前修改后${next}？` }),
+        element('label', { class: 'checkbox_label cw-delete-key-option' }, [checkbox, element('span', { text: '删除之前引用的密钥' })]),
+        element('p', { class: 'cw-note', text: shared ? '原密钥仍被其他配置引用，会保留。'
+            : previous ? '勾选后，原密钥会在配置保存成功后删除。' : '此配置没有可删除的原密钥。' }),
+        element('p', { class: 'cw-note', text: `点「取消」将放弃改动并${next}。` }));
+    const popup = new Popup(root, POPUP_TYPE.CONFIRM, '', {
+        okButton: '保存', cancelButton: false, defaultResult: POPUP_RESULT.CANCELLED,
+        customButtons: [{ text: '取消', tooltip: '放弃改动并继续', result: POPUP_RESULT.CUSTOM3, appendAtEnd: true }],
+    });
+    popup.dlg.classList.add('cw-popup', 'cw-editor-popup', 'cw-unsaved-profile-popup');
+    const result = await showThemedPopup(popup);
+    if (result === POPUP_RESULT.AFFIRMATIVE) return { action: 'save', deletePrevious: checkbox.checked && !checkbox.disabled };
+    return { action: result === POPUP_RESULT.CUSTOM3 ? 'discard' : 'cancel' };
+}

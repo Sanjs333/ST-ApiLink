@@ -141,7 +141,7 @@ export function customCredentialApprovalReason(credential, selectionRoot, saved)
     return credential.endpoint.startsWith('http:') ? 'http' : null;
 }
 
-function profileKeyReference(profile, sourceKey) {
+export function profileKeyReference(profile, sourceKey) {
     const binding = keyBinding(profile);
     if (binding) return binding;
     // An atomic Custom snapshot defines authentication; stale legacy fields must not override it.
