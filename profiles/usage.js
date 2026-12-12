@@ -87,6 +87,15 @@ export function createUsageHistory({ getSettings, save, now = Date.now }) {
 }
 
 export const PROXY_AUTH_SOURCES = new Set(['openai', 'claude', 'mistralai', 'makersuite', 'vertexai', 'deepseek', 'xai', 'zai', 'moonshot']);
+const MULTILINE_CONNECTION_FIELDS = new Set(['custom_include_headers', 'custom_include_body', 'custom_exclude_body']);
+
+/** Textareas normalize line endings without changing the saved connection. */
+export function connectionFieldMatches(field, left, right) {
+    if (MULTILINE_CONNECTION_FIELDS.has(field) && typeof left === 'string' && typeof right === 'string') {
+        return left.replace(/\r\n?/g, '\n') === right.replace(/\r\n?/g, '\n');
+    }
+    return left === right;
+}
 
 /** Resolve the dispatched request, not the connection currently displayed in the UI. */
 export function requestSecretReference(data, vault, resolveSourceKey, legacyCustomAuth) {
@@ -123,7 +132,7 @@ export function requestMatchesConnection(data, reference, connection) {
     if (usesVault && (reference?.key !== connection.credential?.key || reference?.id !== connection.credential?.id)) return false;
     for (const [field, value] of Object.entries(connection.fields)) {
         if (field === 'custom_model') continue; // Already checked in the request's model field.
-        if ((data[field] ?? '') !== value && !(field.startsWith('custom_') && field !== 'custom_url' && value.includes('{{'))) return false;
+        if (!connectionFieldMatches(field, data[field] ?? '', value) && !(field.startsWith('custom_') && field !== 'custom_url' && value.includes('{{'))) return false;
     }
     const auth = data.custom_auth?.auth;
     return !auth || auth.mode === connection.auth?.mode && (auth.name ?? '').toLowerCase() === (connection.auth?.name ?? '').toLowerCase();

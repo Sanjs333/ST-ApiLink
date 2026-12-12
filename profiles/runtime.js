@@ -14,7 +14,7 @@ import { t } from '../../../../i18n.js';
 import { PROFILE_FIELD, captureMetadata, ensureNoProxyPreset, normalizeMetadata, profileSource, profileProblems, keyBinding, sameCustomEndpoint, emptyConnectionFields, emptyCustomConnection, connectionDraftValue, draftFingerprint } from './state.js';
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
 import { rebindProfileSecret } from '../secrets/deduplication.js';
-import { PROXY_AUTH_SOURCES, createUsageHistory, observeUsageRequests, requestMatchesConnection } from './usage.js';
+import { PROXY_AUTH_SOURCES, connectionFieldMatches, createUsageHistory, observeUsageRequests, requestMatchesConnection } from './usage.js';
 import { readProfileGroups, isGroupableProfile as groupable, sameProfileAddress, suggestProfileGroups, modelVariant, stableGroupValue } from './groups.js';
 import { saveProfileSettings } from './persistence.js';
 import { installCustomUrlUndo } from './custom-url-undo.js';
@@ -361,7 +361,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         const savedModel = custom?.settings?.custom_model ?? profile[PROFILE_FIELD]?.model ?? profile.model;
         if (profileSource(profile) !== connection.source || savedModel !== connection.model) return null;
         const savedFields = custom?.settings ?? profile[PROFILE_FIELD]?.fields;
-        if (Object.entries(savedFields ?? {}).some(([field, value]) => field !== 'custom_model' && connection.fields[field] !== value)) return null;
+        if (Object.entries(savedFields ?? {}).some(([field, value]) => field !== 'custom_model' && !connectionFieldMatches(field, connection.fields[field], value))) return null;
         const saved = keyBinding(profile) ?? (!custom && !profile.exclude?.includes('secret-id') && profile['secret-id']
             ? { key: sourceKey(connection.source, connection.fields), id: profile['secret-id'] } : null);
         if (reference && saved && (reference.key !== saved.key || reference.id !== saved.id)) return null;
