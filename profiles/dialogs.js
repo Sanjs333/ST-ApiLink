@@ -57,6 +57,25 @@ export async function confirmUnsavedProfileSwitch({ current = null, target = nul
     return 'cancel';
 }
 
+export async function confirmUnsavedPresetSwitch({ current, target, profile }) {
+    const root = element('div', { class: 'cw-dialog cw-editor cw-unsaved-profile-dialog' });
+    const message = element('p', { text: `当前聊天补全预设「${current}」有未保存的修改。连接方案「${profile.name}」会切换到预设「${target}」。是否先保存「${current}」？` });
+    message.style.overflowWrap = 'anywhere';
+    root.append(element('h3', { text: '切换前保存预设？' }), message);
+    const popup = new Popup(root, POPUP_TYPE.CONFIRM, '', {
+        okButton: false, cancelButton: '取消', defaultResult: POPUP_RESULT.NEGATIVE, allowEscapeClose: true,
+        customButtons: [
+            { text: '保存并切换', result: POPUP_RESULT.CUSTOM1, classes: ['cw-popup-action'] },
+            { text: '不保存并切换', result: POPUP_RESULT.CUSTOM2, classes: ['cw-popup-action'] },
+        ],
+    });
+    popup.dlg.classList.add('cw-popup', 'cw-editor-popup', 'cw-unsaved-profile-popup');
+    const result = await showThemedPopup(popup);
+    if (result === POPUP_RESULT.CUSTOM1) return 'save';
+    if (result === POPUP_RESULT.CUSTOM2) return 'discard';
+    return 'cancel';
+}
+
 /** Cancel explicitly discards edits; Escape or dismissing the popup keeps the current connection. */
 export async function confirmSecretProfileSwitch({ current, target, previous = null, shared = false }) {
     const root = element('div', { class: 'cw-dialog cw-editor cw-delete-confirm' });

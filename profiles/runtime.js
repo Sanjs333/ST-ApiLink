@@ -10,6 +10,7 @@ import { SlashCommandParser } from '../../../../slash-commands/SlashCommandParse
 import { SlashCommandScope } from '../../../../slash-commands/SlashCommandScope.js';
 import { uuidv4, cancelDebounce, escapeHtml } from '../../../../utils.js';
 import { getPresetManager } from '../../../../preset-manager.js';
+import { Fuse } from '../../../../../lib.js';
 import { t } from '../../../../i18n.js';
 import { PROFILE_FIELD, captureMetadata, ensureNoProxyPreset, normalizeMetadata, profileSource, profileProblems, keyBinding, sameCustomEndpoint, emptyConnectionFields, emptyCustomConnection, connectionDraftValue, draftFingerprint } from './state.js';
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
@@ -20,6 +21,8 @@ import { saveProfileSettings } from './persistence.js';
 import { installCustomUrlUndo } from './custom-url-undo.js';
 import { suppressUnchangedPresetRegexNotice } from './regex-notifications.js';
 import { createConnectionStatusCheck } from './connection-status.js';
+import { createPresetSwitchGuard } from './preset-switch.js';
+import { confirmUnsavedPresetSwitch } from './dialogs.js';
 
 function regexNotificationContext() {
     const manager = getPresetManager();
@@ -716,6 +719,13 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         eventSource.on(type, wrapped);
         listeners.push(() => eventSource.removeListener(type, wrapped));
     }
+    const presetGuard = createPresetSwitchGuard({
+        getManager: () => getPresetManager('openai'), settings: oai_settings, settingsToUpdate, Fuse,
+        confirm: confirmUnsavedPresetSwitch,
+    });
+    presetGuard.remember();
+    listen(event_types.APP_READY, () => presetGuard.remember());
+    listen(event_types.OAI_PRESET_CHANGED_AFTER, () => presetGuard.remember({ loaded: true }));
     const customUrlUndo = supportsNativeCustom ? installCustomUrlUndo({
         getActive: () => !switchingProfileDepth && !verifiedCreationDepth && main_api === 'openai' && oai_settings.chat_completion_source === 'custom'
             ? oai_settings.custom_provider_state?.active : null,
@@ -1007,10 +1017,11 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             attach(selected(), { bindingSource });
             syncProfileList();
         },
-        async select(profile, { skipUnsavedCheck = false } = {}) {
+        async select(profile, { skipUnsavedCheck = false, reload = false } = {}) {
             profile = profiles().find(entry => entry.id === profile?.id);
             if (!profile) throw new Error('此连接方案已不存在，请重新选择。');
-            if (!skipUnsavedCheck && selected()?.id === profile.id) return true;
+            if (!reload && !skipUnsavedCheck && selected()?.id === profile.id) return true;
+            if (!await presetGuard.allow(profile)) return false;
             if (!await allowSwitch(profile, skipUnsavedCheck)) return false;
             validate(profile);
             if (models && Object.hasOwn(CUSTOM_MODEL_SOURCES, profileSource(profile)) && profile.model && models.list(profileSource(profile)).some(entry => entry.id === profile.model)) models.ensureOption(profileSource(profile), profile.model);

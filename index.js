@@ -888,7 +888,7 @@ export async function init() {
             const current = runtime.selected();
             pendingProfileSwitch = true;
             void guarded(async () => {
-                try { if (!runtime.hasUnsavedChanges?.() || await beforeProfileSwitch({ current, target: current })) await runtime.select(current, { skipUnsavedCheck: true }); }
+                try { await runtime.select(current, { reload: true }); }
                 finally { pendingProfileSwitch = false; renderStatus(); }
             })();
             return;

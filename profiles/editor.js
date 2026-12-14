@@ -529,7 +529,10 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                 if (updated.model && Object.hasOwn(CUSTOM_MODEL_SOURCES, selectedSource)) models.ensureOption(selectedSource, updated.model);
                 await runtime.save(profile, updated);
                 const current = runtime.selected();
-                if (current?.id === profile.id) await runtime.select(current, { skipUnsavedCheck: true });
+                if (current?.id === profile.id && !await runtime.select(current, { skipUnsavedCheck: true })) {
+                    status.textContent = '连接方案已保存，已取消切换。当前预设和连接保持不变。';
+                    return;
+                }
             }
             finished = true;
             root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
