@@ -3,8 +3,6 @@ import { syncPickerTheme } from '../ui/select.js';
 import { createPickerPositioner } from '../ui/picker-position.js';
 
 let nextId = 0;
-const WINDOW_SIZE = 80;
-const OVERSCAN = 20;
 
 /** Add model suggestions to an editable ID without introducing another input or select. */
 export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
@@ -58,8 +56,7 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
     let entries = [], foundEntries = [], matches = [], rows = new Map(), headings = [], highlighted = -1, stopped = false, choosing = false;
     let currentQuery = '', filteredValue = null, activeGroupKey = null;
     let themeDirty = true;
-    let rowHeight = 30, headingHeight = 32, visibleRows = [], rowForMatch = [], rowOffsets = [0], renderedStart = -1, renderedEnd = -1;
-    let scrollFrame = null;
+    const visibleRows = [];
     const counts = new Map();
     const collapsed = new Set();
     const groupKeys = new Set();
@@ -91,46 +88,19 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
     function highlight(index, scroll = false, trackGroup = true) {
         rows.get(highlighted)?.classList.remove('cw-picker-highlighted');
         highlighted = index;
-        if (scroll && visibleRows.length > WINDOW_SIZE) {
-            const top = rowOffsets[rowForMatch[index]];
-            if (top < list.scrollTop) list.scrollTop = top;
-            else if (top + rowHeight > list.scrollTop + list.clientHeight) list.scrollTop = Math.max(0, top + rowHeight - list.clientHeight);
-            renderWindow();
-        }
         const row = rows.get(index);
         if (row) {
             row.classList.add('cw-picker-highlighted');
             if (trackGroup) activeGroupKey = matches[index]?.group ? matches[index].groupKey : null;
             input.setAttribute('aria-activedescendant', row.id);
-            if (scroll && visibleRows.length <= WINDOW_SIZE) row.scrollIntoView({ block: 'nearest' });
+            if (scroll) row.scrollIntoView({ block: 'nearest' });
         } else input.removeAttribute('aria-activedescendant');
     }
-    function renderWindow(force = false) {
-        let first = 0;
-        if (visibleRows.length > WINDOW_SIZE) {
-            let end = visibleRows.length;
-            while (first < end) {
-                const middle = Math.floor((first + end) / 2);
-                if (rowOffsets[middle + 1] <= list.scrollTop) first = middle + 1;
-                else end = middle;
-            }
-        }
-        const start = Math.max(0, first - OVERSCAN);
-        const end = Math.min(visibleRows.length, start + Math.max(WINDOW_SIZE, Math.ceil(list.clientHeight / Math.min(rowHeight, headingHeight)) + OVERSCAN * 2));
-        if (!force && start === renderedStart && end === renderedEnd) return;
-        renderedStart = start; renderedEnd = end;
+    function renderRows() {
         rows.clear();
         for (const heading of headings) heading.node = null;
         const fragment = documentRef.createDocumentFragment();
-        const spacer = height => {
-            const node = create('div', 'cw-picker-spacer');
-            node.style.height = `${height}px`;
-            node.setAttribute('role', 'presentation');
-            node.setAttribute('aria-hidden', 'true');
-            return node;
-        };
-        if (start) fragment.append(spacer(rowOffsets[start]));
-        for (let index = start; index < end; index++) {
+        for (let index = 0; index < visibleRows.length; index++) {
             const item = visibleRows[index];
             if (item.headingIndex !== undefined) {
                 const descriptor = headings[item.headingIndex];
@@ -153,7 +123,6 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
                 const entry = matches[item.matchIndex];
                 const row = create('div', 'cw-picker-option' + (entry.group ? ' cw-picker-group-child' : '')
                     + (item.matchIndex === highlighted ? ' cw-picker-highlighted' : ''));
-                row.style.height = `${rowHeight}px`;
                 row.id = `${id}-option-${item.matchIndex}`;
                 row.dataset.matchIndex = String(item.matchIndex);
                 row.setAttribute('role', 'option');
@@ -166,7 +135,6 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
                 fragment.append(row);
             }
         }
-        if (end < visibleRows.length) fragment.append(spacer(rowOffsets[visibleRows.length] - rowOffsets[end]));
         if (!visibleRows.length) {
             const empty = create('div', 'cw-picker-empty');
             empty.textContent = '没有匹配的模型，可继续手动填写';
@@ -180,10 +148,6 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
     function focusHeading(index) {
         const heading = headings[index];
         if (!heading) return;
-        if (!heading.node) {
-            list.scrollTop = rowOffsets[heading.rowIndex];
-            renderWindow();
-        }
         heading.node?.focus({ preventScroll: true });
     }
     function filter(query, { preserveScroll = false, preferredId = null } = {}) {
@@ -200,32 +164,28 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
             counts.set(entry.groupKey, (counts.get(entry.groupKey) ?? 0) + 1);
         }
         const searching = Boolean(terms.length);
-        visibleRows.length = 0; rowForMatch.length = 0; rowOffsets.length = 1; rowOffsets[0] = 0;
+        visibleRows.length = 0;
         headings.length = 0;
         let group = null;
         for (const entry of foundEntries) {
             if (entry.group && entry.groupKey !== group) {
                 const expanded = searching || !collapsed.has(entry.groupKey);
                 visibleRows.push({ headingIndex: headings.length });
-                rowOffsets.push(rowOffsets[rowOffsets.length - 1] + headingHeight);
-                headings.push({ key: entry.groupKey, group: entry.group, expanded, count: counts.get(entry.groupKey),
-                    rowIndex: visibleRows.length - 1, node: null });
+                headings.push({ key: entry.groupKey, group: entry.group, expanded, count: counts.get(entry.groupKey), node: null });
             }
             group = entry.groupKey;
             if (!entry.group || searching || !collapsed.has(entry.groupKey)) {
                 const matchIndex = matches.length;
                 matches.push(entry);
-                rowForMatch[matchIndex] = visibleRows.length;
                 visibleRows.push({ matchIndex });
-                rowOffsets.push(rowOffsets[rowOffsets.length - 1] + rowHeight);
             }
         }
-        list.scrollTop = preserveScroll ? previousScroll : 0;
         const preferred = preferredId ? matches.findIndex(entry => entry.id === preferredId) : -1;
         const selected = matches.findIndex(entry => entry.id === input.value);
         highlighted = preferred >= 0 ? preferred : selected >= 0 ? selected : matches.length ? 0 : -1;
-        renderWindow(true);
-        highlight(highlighted, !preserveScroll && visibleRows.length > WINDOW_SIZE, !preserveScroll);
+        renderRows();
+        list.scrollTop = preserveScroll ? previousScroll : 0;
+        highlight(highlighted, !preserveScroll, !preserveScroll);
         syncGroupState();
         position();
     }
@@ -237,32 +197,24 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
         filter(currentQuery, { preserveScroll: true, preferredId: matches[highlighted]?.id });
         if (focus) focusHeading(headings.findIndex(heading => heading.key === key));
     }
+    // Host style changes can fire while scrolling. Keep the live rows and highlight intact.
+    function refreshTheme() {
+        const style = windowRef.getComputedStyle(input);
+        panel.style.fontFamily = style.fontFamily;
+        panel.style.fontSize = style.fontSize;
+        const inputHeight = input.getBoundingClientRect().height || 30;
+        panel.style.setProperty('--cw-picker-row-height', `${inputHeight}px`);
+        panel.style.setProperty('--cw-picker-option-padding', style.padding);
+        panel.classList.toggle('cw-model-picker-styled', Boolean(documentRef.querySelector('#openai_api select[data-st-select-styler-processed]')));
+        syncPickerTheme(panel, input);
+        themeDirty = false;
+    }
     function open(query = '') {
         if (stopped || !entries.length || input.disabled) return;
         const owner = input.closest('dialog') ?? documentRef.body;
         if (panel.parentElement !== owner) { owner.append(panel); themeDirty = true; }
-        if (!panel.hidden && !themeDirty && query === currentQuery && filteredValue === input.value) return;
-        if (themeDirty) {
-            const style = windowRef.getComputedStyle(input);
-            panel.style.fontFamily = style.fontFamily;
-            panel.style.fontSize = style.fontSize;
-            const inputHeight = input.getBoundingClientRect().height || 30;
-            panel.style.setProperty('--cw-picker-row-height', `${inputHeight}px`);
-            panel.style.setProperty('--cw-picker-option-padding', style.padding);
-            panel.classList.toggle('cw-model-picker-styled', Boolean(documentRef.querySelector('#openai_api select[data-st-select-styler-processed]')));
-            syncPickerTheme(panel, input);
-            const probe = create('div', 'cw-picker-option');
-            panel.append(probe);
-            try {
-                const optionStyle = windowRef.getComputedStyle(probe);
-                const lineHeight = parseFloat(optionStyle.lineHeight) || (parseFloat(optionStyle.fontSize) || 15) * 1.2;
-                rowHeight = parseFloat(optionStyle.height) || lineHeight + (parseFloat(optionStyle.paddingTop) || 0)
-                    + (parseFloat(optionStyle.paddingBottom) || 0) + (parseFloat(optionStyle.borderTopWidth) || 0) + (parseFloat(optionStyle.borderBottomWidth) || 0);
-                rowHeight = Math.max(rowHeight, parseFloat(optionStyle.minHeight) || 0);
-                headingHeight = inputHeight + 2;
-            } finally { probe.remove(); }
-            themeDirty = false;
-        }
+        if (themeDirty) refreshTheme();
+        if (!panel.hidden && query === currentQuery && filteredValue === input.value) return;
         positioning.show();
         input.setAttribute('aria-expanded', 'true');
         toggle.setAttribute('aria-expanded', 'true');
@@ -352,28 +304,22 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
     const outside = event => { if (!pickerRow.contains(event.target) && !panel.contains(event.target)) close(); };
     listen(documentRef, 'pointerdown', outside, true);
     listen(documentRef, 'focusin', outside);
-    listen(list, 'scroll', () => {
-        if (scrollFrame !== null || panel.hidden) return;
-        scrollFrame = windowRef.requestAnimationFrame(() => {
-            scrollFrame = null;
-            if (!stopped && !panel.hidden) renderWindow();
-        });
-    });
-    listen(windowRef, 'resize', () => {
-        themeDirty = true;
-        if (!panel.hidden) { open(currentQuery); position(); }
-    });
     let themeTimer = null;
-    const themeObserver = windowRef.MutationObserver ? new windowRef.MutationObserver(() => {
+    function scheduleThemeRefresh() {
         themeDirty = true;
         if (input.disabled) { close(); return; }
         if (stopped || panel.hidden) return;
         if (themeTimer !== null) windowRef.clearTimeout(themeTimer);
         themeTimer = windowRef.setTimeout(() => {
             themeTimer = null;
-            if (!stopped && !panel.hidden) open(currentQuery);
+            if (!stopped && !panel.hidden && themeDirty) {
+                refreshTheme();
+                position();
+            }
         }, 150);
-    }) : null;
+    }
+    listen(windowRef, 'resize', scheduleThemeRefresh);
+    const themeObserver = windowRef.MutationObserver ? new windowRef.MutationObserver(scheduleThemeRefresh) : null;
     if (themeObserver) {
         themeObserver.observe(input, { attributes: true, attributeFilter: ['style', 'class', 'disabled'] });
         themeObserver.observe(documentRef.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
@@ -383,7 +329,7 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
     function clear() {
         if (stopped) return;
         entries = []; foundEntries.length = 0; matches.length = 0; rows.clear(); headings.length = 0; highlighted = -1; currentQuery = ''; filteredValue = null; activeGroupKey = null;
-        visibleRows = []; rowForMatch = []; rowOffsets = [0]; renderedStart = -1; renderedEnd = -1;
+        visibleRows.length = 0;
         groupKeys.clear();
         close();
         list.replaceChildren();
@@ -409,7 +355,6 @@ export function installModelPicker(input, { groupButtonStyle = 'icon' } = {}) {
             positioning.cleanup();
             themeObserver?.disconnect();
             if (themeTimer !== null) windowRef.clearTimeout(themeTimer);
-            if (scrollFrame !== null) windowRef.cancelAnimationFrame(scrollFrame);
             collapsed.clear();
             for (const remove of listeners) remove();
             panel.remove();
