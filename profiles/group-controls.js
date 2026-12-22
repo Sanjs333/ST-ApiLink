@@ -15,8 +15,8 @@ function defaultGroupName(profile) {
     return CUSTOM_MODEL_SOURCES[sourceOf(profile)]?.label ?? profile.name ?? '我的连接';
 }
 
-export function createProfileGroupControls({ runtime, models = null, onChange = () => {}, onEdit = async () => {}, onSaved = null,
-    getSelectedIds = () => [], getMulti = () => false, getSearching = () => false, clearSearch = () => {}, isBusy = () => false, onError = showError } = {}) {
+export function createProfileGroupControls({ runtime, models = null, onChange = () => {}, onEdit = async () => {}, onSaved = null, onReplaceKey = async () => {},
+    getSelectedIds = () => [], setSelected = () => {}, getMulti = () => false, getSearching = () => false, clearSearch = () => {}, isBusy = () => false, onError = showError } = {}) {
     const collapsed = new Set();
     const headingControls = new Map();
     let actionBusy = false;
@@ -37,6 +37,9 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
         const ids = new Set(getSelectedIds());
         return runtime.profiles().filter(profile => ids.has(profile.id));
     };
+    const groupMemberIds = group => [...new Set(runtime.groups()
+        .filter(entry => entry.id === group.id || entry.parentId === group.id)
+        .flatMap(entry => entry.profileIds))];
     const preferredProfile = profiles => profiles.find(profile => profile.id === runtime.selected()?.id) ?? profiles[0];
 
     function memberPicker(group, selected) {
@@ -149,6 +152,7 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
         name.addEventListener('input', () => { status.textContent = ''; updateSave(); });
         save.addEventListener('cw-action-settled', updateSave);
         const controls = [save];
+        let replaceAfterClose = false;
         root.append(element('h3', { text: group ? '管理分组' : '新建分组' }), field('分组名称', name), picker.control);
         if (group) {
             root.classList.add('cw-group-manager');
@@ -169,11 +173,17 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
                 try { await runtime.removeGroup(group.id); update(); onChange(); closeEditor(root); notify('分组已解散，连接和密钥已保留。'); }
                 catch (error) { status.textContent = error.message; }
             }, '', { textOnly: true });
-            controls.unshift(edit, remove);
+            const replaceKey = button('更换组内密钥', () => {
+                replaceAfterClose = true;
+                closeEditor(root);
+            }, '', { textOnly: true });
+            replaceKey.disabled = groupMemberIds(group).length === 0;
+            controls.unshift(edit, replaceKey, remove);
         }
         root.append(status, element('div', { class: 'cw-footer' }, controls));
         updateSave();
         await dialog(root, { searchableSelects: 'select' });
+        if (replaceAfterClose) await onReplaceKey(groupMemberIds(group));
     }
 
     async function assignSelected() {
@@ -314,7 +324,7 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
         stateButton.querySelector('i').className = `fa-solid ${expand ? 'fa-expand' : 'fa-compress'}`;
         for (const [control, role] of headingControls) {
             if (!control.isConnected) { headingControls.delete(control); continue; }
-            control.disabled = disabled || (role === 'disclosure' && getMulti()) || role === 'empty-add';
+            control.disabled = disabled || (role === 'disclosure' && getMulti()) || (role === 'group-select' && !getMulti()) || ['empty-add', 'empty-group-select'].includes(role);
         }
     }
     function renderHeading(item) {
@@ -329,15 +339,26 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
             } }, [element('span', { class: 'cw-group-name', text: group.name }),
                 element('small', { class: 'cw-group-count cw-note', text: String(item.count) }),
                 element('i', { class: 'fa-solid fa-angle-right cw-group-arrow', 'aria-hidden': 'true' })]);
+        const ids = groupMemberIds(group);
+        const selectedIds = new Set(getSelectedIds());
+        const selectGroup = element('input', { type: 'checkbox', class: 'cw-group-select', hidden: !getMulti(), disabled: actionBusy || isBusy() || !ids.length,
+            checked: ids.length > 0 && ids.every(id => selectedIds.has(id)),
+            'aria-label': `选择分组 ${group.name} 内的全部连接`,
+            onchange: () => {
+                for (const id of ids) setSelected(id, selectGroup.checked);
+                onChange();
+            } });
+        selectGroup.indeterminate = ids.some(id => selectedIds.has(id)) && !ids.every(id => selectedIds.has(id));
         const add = button('添加模型方案', () => act(() => addModel(group)));
         if (group.parentId) row.classList.add('cw-subgroup');
         const manage = button('管理分组', () => act(() => editGroup(group)));
         add.disabled = actionBusy || isBusy() || !group.profileIds.length;
         manage.disabled = actionBusy || isBusy();
         headingControls.set(toggle, 'disclosure');
+        headingControls.set(selectGroup, ids.length ? 'group-select' : 'empty-group-select');
         headingControls.set(add, group.profileIds.length ? 'add' : 'empty-add');
         headingControls.set(manage, 'manage');
-        row.append(toggle, element('div', { class: 'cw-row-actions' }, [add, manage]));
+        row.append(selectGroup, toggle, element('div', { class: 'cw-row-actions' }, [add, manage]));
         return row;
     }
     update();

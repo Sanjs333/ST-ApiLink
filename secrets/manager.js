@@ -207,7 +207,7 @@ export function createSecretManager(runtime, onError = showError) {
         return created;
     }
 
-    async function open({ onChoose = null, canChoose = () => true, isChosen = null, getChosen = () => runtime.currentCredential?.(), onNone = null, isNone = () => false, onRebind = null, allowedKeys = MANAGED_SECRET_KEYS, defaultKey = '', title = '管理 API 密钥' } = {}) {
+    async function open({ onChoose = null, canChoose = () => true, isChosen = null, getChosen = () => runtime.currentCredential?.(), onNone = null, isNone = () => false, onRebind = null, allowedKeys = MANAGED_SECRET_KEYS, defaultKey = '', title = '管理 API 密钥', closeOnChoose = false } = {}) {
         if (disposed) return;
         const root = element('div', { class: 'cw-dialog cw-manager' });
         const list = element('div', { class: 'cw-list' });
@@ -254,6 +254,7 @@ export function createSecretManager(runtime, onError = showError) {
                 || Number(current.has(b)) - Number(current.has(a)));
         };
         let visibleSecrets = [];
+        let revealCurrent = true;
         const guarded = action => async () => { try { await action(); } catch (error) { onError(error); } };
         const selectAll = element('input', { type: 'checkbox', title: '全选搜索结果', 'aria-label': '全选搜索结果', onchange: () => {
             if (!state.multi || state.busy) return;
@@ -606,6 +607,7 @@ export function createSecretManager(runtime, onError = showError) {
                             progress.textContent = '已选择：' + presentation.title;
                         } finally {
                             state.busy = false; connectingToken = null; render(success);
+                            if (success && closeOnChoose) root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
                             if (success && keyboard) list.querySelector('[aria-current="true"][tabindex="0"]')?.focus({ preventScroll: true });
                         }
                     },
@@ -691,6 +693,14 @@ export function createSecretManager(runtime, onError = showError) {
             selection.refresh(all, new Set(visibleSecrets.map(tokenFor)), eligible);
             if (!state.busy) {
                 scroller.setItems(visibleSecrets, { reset });
+                if (revealCurrent && !reset) {
+                    revealCurrent = false;
+                    requestAnimationFrame(() => {
+                        const chosen = getChosen();
+                        if (!chosen || state.closed || disposed) return;
+                        scroller.reveal(tokenFor(chosen));
+                    });
+                }
             }
             updateControls();
         }

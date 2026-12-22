@@ -84,18 +84,22 @@ export async function confirmSecretProfileSwitch({ current, target, previous = n
     });
     const currentName = current.name || '未命名配置';
     const next = target && target.id === current.id ? '重新加载当前配置' : `切换到「${target?.name || '空白连接'}」`;
-    root.append(element('h3', { text: '切换前保存密钥？' }),
-        element('p', { text: `「${currentName}」的密钥有改动。是否保存当前修改后${next}？` }),
+    root.append(element('h3', { text: '切换前处理临时密钥？' }),
+        element('p', { text: `「${currentName}」当前使用了尚未保存的密钥。你可以更新此方案、另存为新方案，或放弃密钥修改后${next}。` }),
         element('label', { class: 'checkbox_label cw-delete-key-option' }, [checkbox, element('span', { text: '删除之前引用的密钥' })]),
         element('p', { class: 'cw-note', text: shared ? '原密钥仍被其他配置引用，会保留。'
             : previous ? '勾选后，原密钥会在配置保存成功后删除。' : '此配置没有可删除的原密钥。' }),
-        element('p', { class: 'cw-note', text: `点「取消」将放弃改动并${next}。` }));
+        element('p', { class: 'cw-note', text: `点「放弃并切换」将放弃改动并${next}。` }));
     const popup = new Popup(root, POPUP_TYPE.CONFIRM, '', {
-        okButton: '保存', cancelButton: false, defaultResult: POPUP_RESULT.CANCELLED,
-        customButtons: [{ text: '取消', tooltip: '放弃改动并继续', result: POPUP_RESULT.CUSTOM3, appendAtEnd: true }],
+        okButton: '更新方案', cancelButton: false, defaultResult: POPUP_RESULT.CANCELLED,
+        customButtons: [
+            { text: '另存为', tooltip: '把当前连接和密钥保存为新方案', result: POPUP_RESULT.CUSTOM1, classes: ['cw-popup-action'] },
+            { text: '放弃并切换', tooltip: '不保存当前密钥并继续切换', result: POPUP_RESULT.CUSTOM3, appendAtEnd: true },
+        ],
     });
     popup.dlg.classList.add('cw-popup', 'cw-editor-popup', 'cw-unsaved-profile-popup');
     const result = await showThemedPopup(popup);
     if (result === POPUP_RESULT.AFFIRMATIVE) return { action: 'save', deletePrevious: checkbox.checked && !checkbox.disabled };
+    if (result === POPUP_RESULT.CUSTOM1) return { action: 'save-as' };
     return { action: result === POPUP_RESULT.CUSTOM3 ? 'discard' : 'cancel' };
 }

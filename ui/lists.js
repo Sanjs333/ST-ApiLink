@@ -152,6 +152,18 @@ export function continuousList(container, renderRow, { emptyText = '没有匹配
             schedulePosition(position);
         },
         loadedRows() { return rows.map(row => row.node); },
+        reveal(key, { align = 'center' } = {}) {
+            if (disposed || !indices.has(key)) return false;
+            const index = indices.get(key);
+            while (limit <= index) append();
+            const row = rows[index]?.node;
+            if (!row) return false;
+            const target = align === 'start'
+                ? row.offsetTop
+                : row.offsetTop - Math.max(0, (container.clientHeight - row.offsetHeight) / 2);
+            container.scrollTop = Math.max(0, Math.min(target, container.scrollHeight - container.clientHeight));
+            return true;
+        },
         cleanup() {
             disposed = true; pendingPosition = null;
             if (frame !== null) cancelAnimationFrame(frame);

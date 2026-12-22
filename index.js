@@ -19,7 +19,7 @@ import { requestSecretJson } from './secrets/scanner.js';
 import { editProfile, sourceLabel } from './profiles/editor.js';
 import { element, button, dialog, field, searchInput, notify, showError, installNativeSizing } from './ui/common.js';
 import { continuousList, createUsageControls, bindListRow } from './ui/lists.js';
-import { selectedProfiles, profileDeletionKeys } from './profiles/state.js';
+import { selectedProfiles, profileDeletionKeys, profileKeyReference, profileSource, PROFILE_FIELD } from './profiles/state.js';
 import { indexDuplicateProfiles } from './profiles/duplicates.js';
 import { confirmProfileDeletion, confirmUnsavedProfileSwitch, confirmSecretProfileSwitch } from './profiles/dialogs.js';
 import { removeProfilesWithKeys } from './profiles/removal.js';
@@ -518,6 +518,35 @@ export async function init() {
         if (profile) return deleteProfile(profile);
     }
 
+    async function replaceProfileKeys(ids) {
+        const selectedIds = new Set(ids);
+        const targets = runtime.profiles().filter(profile => selectedIds.has(profile.id));
+        if (!targets.length) throw new Error('请先选择需要更换密钥的方案。');
+        const keySets = targets.map(profile => {
+            const custom = profile['custom-connection'];
+            if (custom && !custom.excluded) {
+                if (custom.auth?.mode === 'none') throw new Error('「' + profile.name + '」不使用密钥，无法批量更换。');
+                return new Set(vault.customKeys);
+            }
+            const key = sourceKey(profileSource(profile), profile[PROFILE_FIELD]?.fields ?? {});
+            if (!key) throw new Error('「' + profile.name + '」没有可识别的密钥分类。');
+            return new Set([key]);
+        });
+        const allowedKeys = [...keySets[0]].filter(key => keySets.every(set => set.has(key)));
+        if (!allowedKeys.length) throw new Error('所选方案的 API 来源不同，无法一次更换密钥。');
+        const bindings = targets.map(profile => profileKeyReference(profile, sourceKey));
+        const first = bindings[0];
+        const sameBinding = first && bindings.every(binding => binding?.key === first.key && binding.id === first.id);
+        await vault.open({ title: '批量更换密钥', allowedKeys, defaultKey: first?.key ?? allowedKeys[0],
+            getChosen: () => sameBinding ? first : null,
+            canChoose: entry => allowedKeys.includes(entry.key),
+            onChoose: async entry => {
+                const result = await runtime.replaceProfilesCredential(targets.map(profile => profile.id), entry.key, entry.id);
+                notify('已为 ' + result.profiles + ' 个方案更换密钥。');
+                return true;
+            }, closeOnChoose: true });
+    }
+
     async function openProfiles() {
         if (managerRender) return;
         const root = element('div', { class: 'cw-dialog cw-manager' });
@@ -532,7 +561,9 @@ export async function init() {
         const groups = runtime.groups ? createProfileGroupControls({
             runtime, models, onChange: reset => render(reset), onSaved: notifyProfileSaved,
             onEdit: editSavedProfile,
+            onReplaceKey: replaceProfileKeys,
             getSelectedIds: () => [...selection], getMulti: () => multi,
+            setSelected: (id, checked) => setSelected(id, checked),
             getSearching: () => Boolean(query.value.trim()),
             clearSearch: () => { query.value = ''; },
             isBusy: () => busy, onError: showError,
@@ -568,6 +599,7 @@ export async function init() {
             });
         } });
         const bulkCopy = button('复制', guarded(() => batchAction(false)), 'cw-bulk-footer-action', { textOnly: true });
+        const bulkReplaceKey = button('更换密钥', guarded(() => replaceProfileKeys([...selection])), 'cw-bulk-footer-action', { textOnly: true });
         const bulkDelete = button('删除', guarded(() => batchAction(true)), 'cw-bulk-footer-action', { textOnly: true });
         function setMulti(enabled) {
             if (busy || multi === enabled) return;
@@ -659,7 +691,7 @@ export async function init() {
             count.title = hidden ? `其中 ${hidden} 个不在当前筛选结果中，批量操作包含这些已选方案` : '批量操作包含全部已选方案';
             selectionNote.textContent = hidden ? `已选 ${selected} 个方案，其中 ${hidden} 个不在当前筛选结果中` : '';
             selectionNote.hidden = !multi || !hidden;
-            bulkCopy.disabled = bulkDelete.disabled = busy || !selected;
+            bulkCopy.disabled = bulkReplaceKey.disabled = bulkDelete.disabled = busy || !selected;
             cancelMulti.disabled = busy;
             query.disabled = busy;
             usageControls.setDisabled(busy);
@@ -726,7 +758,7 @@ export async function init() {
         managerRender = render;
         const selectionNote = element('div', { class: 'cw-note cw-selection-note', hidden: true, role: 'status' });
         const bulkControls = element('div', { class: 'cw-bulk' }, [selectAll, count]);
-        const footer = element('div', { class: 'cw-footer' }, [...(groups ? [groups.assignButton] : []), bulkCopy, bulkDelete, cancelMulti]);
+        const footer = element('div', { class: 'cw-footer' }, [...(groups ? [groups.assignButton] : []), bulkReplaceKey, bulkCopy, bulkDelete, cancelMulti]);
         root.addEventListener('cw-action-settled', updateControls);
         // Footer actions are moved outside root by dialog().
         for (const control of footer.children) control.addEventListener('cw-action-settled', updateControls);
@@ -857,17 +889,6 @@ export async function init() {
         const busy = pendingProfileSwitch || pendingProfileSave || runtime.isSwitching();
         if (busy && event.target.closest?.('#update_connection_profile, #create_connection_profile, #edit_connection_profile, #reload_connection_profile, #delete_connection_profile')) {
             event.preventDefault(); event.stopImmediatePropagation(); return;
-        }
-        const connect = event.target.closest?.('#api_button_openai');
-        const current = runtime.selected();
-        if (connect && current?.mode === 'cc' && secretDraft.hasPending()) {
-            event.preventDefault(); event.stopImmediatePropagation();
-            if (busy) return;
-            void guarded(async () => {
-                await withProfileSave(() => secretDraft.prepare(current.name));
-                if (!stopped && runtime.selected()?.id === current.id) connect.click();
-            })();
-            return;
         }
         const manager = event.target.closest?.('.manage-api-keys');
         if (manager && manager.closest('#rm_api_block') && MANAGED_SECRET_KEYS.includes(manager.dataset.key)) {

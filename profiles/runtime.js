@@ -1292,6 +1292,66 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             onChange();
             return true;
         },
+        async replaceProfilesCredential(ids, key, id) {
+            if (!Array.isArray(ids) || !ids.length) throw new Error('请先选择需要更换密钥的方案。');
+            if (!secret_state[key]?.some(entry => entry.id === id)) throw new Error('此密钥已不存在，请刷新列表。');
+            const selectedIds = new Set(ids);
+            const targets = profiles().filter(profile => selectedIds.has(profile.id));
+            if (targets.length !== selectedIds.size) throw new Error('部分连接方案已不存在，请刷新后重试。');
+            const changes = targets.map(profile => {
+                if (profile.mode !== 'cc') throw new Error('「' + profile.name + '」不是聊天补全连接，无法批量更换密钥。');
+                const next = structuredClone(profile);
+                const snapshot = next['custom-connection'];
+                if (snapshot && !snapshot.excluded) {
+                    const custom = validateCustomSnapshot(snapshot);
+                    if (custom.auth?.mode === 'none') throw new Error('「' + profile.name + '」不使用密钥，无法批量更换。');
+                    const endpoint = normalizeCustomEndpoint(custom.settings.custom_url);
+                    next['custom-connection'] = { ...custom, credential: { mode: 'reference', key, id, endpoint } };
+                    next[PROFILE_FIELD] = next[PROFILE_FIELD]
+                        ? { ...next[PROFILE_FIELD], credential: { key, id } } : next[PROFILE_FIELD];
+                    next['secret-id'] = id;
+                } else {
+                    const expectedKey = sourceKey(profileSource(profile), next[PROFILE_FIELD]?.fields ?? {});
+                    if (expectedKey !== key) throw new Error('所选方案的 API 来源不同，无法同时使用此密钥。');
+                    if (next[PROFILE_FIELD]) next[PROFILE_FIELD] = { ...next[PROFILE_FIELD], credential: { key, id } };
+                    next['secret-id'] = id;
+                }
+                return { profile, previous: structuredClone(profile), next };
+            });
+            const previousCurrent = selected()?.id;
+            for (const change of changes) replaceProfile(change.profile, change.next);
+            try {
+                await verifySavedProfiles(changes.map(change => change.next));
+                const current = selected();
+                if (current && selectedIds.has(current.id)) {
+                    if (oai_settings.chat_completion_source === 'custom') {
+                        const state = oai_settings.custom_provider_state;
+                        if (state?.active?.auth?.mode === 'none') throw new Error('当前连接不使用密钥，无法批量更换。');
+                        if (state?.active) {
+                            try { validateCustomSnapshot({ version: 1, settings: captureCustomFields(oai_settings, true), ...state.active }); }
+                            catch { state.active.credential = { mode: 'unbound' }; }
+                        }
+                        await bindCustomCredential(key, id);
+                    } else {
+                        await rotateSecret(key, id);
+                        if (!secret_state[key]?.some(entry => entry.id === id && entry.active)) throw new Error('密钥未能切换，请重试。');
+                    }
+                }
+            } catch (error) {
+                for (const change of changes) replaceProfile(change.profile, change.previous);
+                try { await verifySavedProfiles(changes.map(change => change.previous)); }
+                catch { saveSettingsDebounced(); }
+                throw error;
+            }
+            authored = true;
+            try {
+                for (const { profile, previous } of changes) await eventSource.emit(event_types.CONNECTION_PROFILE_UPDATED, previous, profile);
+            } finally { authored = false; }
+            credentialBeforeNone = null;
+            refreshCustomConnection();
+            syncProfileList();
+            return { profiles: changes.length, current: Boolean(previousCurrent && selectedIds.has(previousCurrent)) };
+        },
         async rebindSecret(from, to) {
             if (disposed || !from?.key || from.key !== to?.key || !from.id || !to.id || from.id === to.id) throw new Error('请选择同一服务中有效的重复密钥。');
             if (![from.id, to.id].every(id => secret_state[from.key]?.some(entry => entry.id === id))) throw new Error('重复密钥已变更，请重新识别。');

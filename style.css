@@ -284,6 +284,7 @@ select.cw-picker-native.select2-hidden-accessible {
 .cw-group-heading { display: flex; flex: none; align-items: center; gap: 6px; min-width: 0; padding: 5px 8px; margin-top: 4px; border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, var(--SmartThemeBodyColor)) 35%, transparent); }
 .cw-group-heading:first-child { margin-top: 0; }
 .cw-group-disclosure { display: flex; flex: 1 1 0; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0 !important; background: none !important; box-shadow: none !important; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.cw-group-select { flex: none; margin: 0 2px 0 0; }
 .cw-group-disclosure > .cw-group-arrow { display: inline-flex; align-items: center; justify-content: center; width: 1em; height: 1em; flex: none; margin-inline-start: auto; font-size: .9em; opacity: .65; }
 .cw-group-disclosure[aria-expanded="true"] > .cw-group-arrow { transform: rotate(90deg); }
 .cw-group-disclosure:focus-visible { outline: 1px solid var(--SmartThemeQuoteColor); outline-offset: 3px; border-radius: 2px; }
@@ -407,6 +408,8 @@ select.cw-picker-native.select2-hidden-accessible {
 .cw-popup .popup-controls .cw-popup-action { font: inherit; white-space: nowrap; background-color: var(--crimson70a); box-shadow: 0 0 5px var(--white20a); }
 .cw-popup .popup-controls .cw-popup-action:not(:disabled):hover { background-color: var(--white30a); }
 .cw-popup .popup-controls .cw-delete-profile-action { margin-inline-end: auto; }
+.cw-popup:has(.cw-group-manager) .popup-controls { display: flex; flex-wrap: nowrap; gap: 4px; }
+.cw-popup:has(.cw-group-manager) .popup-controls > .menu_button { box-sizing: border-box; flex: 0 1 auto; width: auto; min-width: 0; padding: 3px 5px; white-space: nowrap; }
 .cw-popup .popup-content { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; margin-top: 0; padding: 0; min-width: 0; min-height: 0; overflow: hidden; }
 .cw-popup.popup.cw-compact-popup {
     --cw-popup-inline-space: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
@@ -630,6 +633,8 @@ select.cw-picker-native.select2-hidden-accessible {
 @media (max-width: 420px) {
     .cw-popup:has(.cw-group-manager, .cw-parameter-preset-editor) .popup-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .cw-popup:has(.cw-group-manager, .cw-parameter-preset-editor) .popup-controls > .menu_button { box-sizing: border-box; width: 100%; min-width: 0; margin: 0; }
+    .cw-popup:has(.cw-group-manager) .popup-controls { display: flex; flex-wrap: nowrap; gap: 3px; }
+    .cw-popup:has(.cw-group-manager) .popup-controls > .menu_button { flex: 0 1 auto; width: auto; min-width: 0; padding: 3px 5px; white-space: nowrap; }
 }
 .cw-key-toolbar > .text_pole { min-width: 0; }
 .cw-model-legacy-hidden { display: none !important; }
