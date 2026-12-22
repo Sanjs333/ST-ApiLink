@@ -1,4 +1,5 @@
 import { Popup, POPUP_TYPE } from '../../../../popup.js';
+import { installSearchableSelects } from './select.js';
 
 const BUTTON_ICONS = {
     '新建空白连接': 'fa-plus',
@@ -13,6 +14,7 @@ const BUTTON_ICONS = {
     '全部展开': 'fa-expand', '全部收起': 'fa-compress',
     '多选': 'fa-list-check',
     '新建连接组': 'fa-folder-plus', '归入连接组': 'fa-folder-tree',
+    '新建分组': 'fa-folder-plus', '归入分组': 'fa-folder-tree', '管理分组': 'fa-gear',
     '添加模型方案': 'fa-plus', '管理连接组': 'fa-gear',
     '最近使用优先': 'fa-arrow-down-wide-short',
     '拉取模型': 'fa-arrows-rotate',
@@ -282,7 +284,7 @@ export async function showThemedPopup(popup) {
     } finally { restore(); dispose?.(); }
 }
 
-export function dialog(root, options = {}) {
+export function dialog(root, { searchableSelects = null, ...options } = {}) {
     const editor = root.classList.contains('cw-editor');
     const full = root.matches('.cw-manager, .cw-profile-editor, .cw-parameter-preset-editor');
     const popup = new Popup(root, POPUP_TYPE.TEXT, '', { wide: full, large: full && !editor, okButton: '关闭', ...options });
@@ -292,7 +294,10 @@ export function dialog(root, options = {}) {
         popup.buttonControls.prepend(...footer.children);
         footer.remove();
     }
-    return showThemedPopup(popup);
+    const result = showThemedPopup(popup);
+    if (!searchableSelects) return result;
+    const cleanup = installSearchableSelects({ root, selectors: searchableSelects, replaceExisting: true, allowMultiple: true, onError: showError });
+    return result.finally(cleanup);
 }
 
 export function installNativeSizing() {

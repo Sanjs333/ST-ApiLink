@@ -110,10 +110,12 @@ export function syncPickerTheme(panel, control, { trigger, search } = {}) {
         const selectedBackground = variable('--gr-selected-bg') || hoverBackground;
         const hoverColor = readableText(variable('--gr-primary-accent') || foreground, hoverBackground);
         const selectedColor = readableText(variable('--gr-primary-accent') || foreground, selectedBackground);
+        const headingColor = variable('--SmartThemeQuoteColor') || foreground;
         const variables = {
             '--cw-picker-panel-fg': foreground,
             '--cw-picker-panel-bg': background,
             '--cw-picker-panel-border': variable('--gr-panel-border') || controlStyle.borderColor || drawerStyle.borderColor,
+            '--cw-picker-heading-fg': headingColor,
             '--cw-picker-input-fg': inputColor,
             '--cw-picker-input-bg': inputBackground,
             '--cw-picker-control-fg': selectColor,
@@ -214,8 +216,8 @@ function select2Containers(select) {
     return [...containers];
 }
 
-/** Enhance single-select controls while retaining their options and native events. */
-export function installSearchableSelects({ root = document, selectors = DEFAULT_SELECTORS, autoGroup = false, replaceExisting = false, nativeControl = false, onError = console.error } = {}) {
+/** Retain native options and events. Only opted-in dialogs use the multi-select picker. */
+export function installSearchableSelects({ root = document, selectors = DEFAULT_SELECTORS, autoGroup = false, replaceExisting = false, nativeControl = false, allowMultiple = false, onError = console.error } = {}) {
     const documentRef = root.ownerDocument ?? root;
     const windowRef = documentRef.defaultView;
     const selector = Array.isArray(selectors) ? selectors.join(',') : selectors;
@@ -229,6 +231,7 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
     }
 
     function createPicker(select) {
+        const multiple = select.multiple;
         const superseded = new Map();
         let select2Visibility = null;
         let existingHeight = 0;
@@ -312,12 +315,24 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
         list.className = 'cw-picker-results';
         list.id = `${id}-results`;
         list.setAttribute('role', 'listbox');
+        if (multiple) list.setAttribute('aria-multiselectable', 'true');
         const footer = documentRef.createElement('div');
         footer.className = 'cw-picker-footer';
         const status = documentRef.createElement('span');
         status.className = 'cw-picker-status';
         status.setAttribute('aria-live', 'polite');
         footer.append(status);
+        if (multiple) {
+            const done = documentRef.createElement('button');
+            done.type = 'button';
+            done.className = 'cw-picker-done';
+            const check = documentRef.createElement('i');
+            check.className = 'fa-solid fa-check';
+            check.setAttribute('aria-hidden', 'true');
+            done.append(check, '完成');
+            done.addEventListener('click', () => close({ focus: true }));
+            footer.append(done);
+        }
         panel.append(searchRow, list, footer);
         const positioning = createPickerPositioner(panel, trigger);
         (select.closest('dialog') ?? documentRef.body).append(panel);
@@ -419,7 +434,7 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
 
         function sync({ metrics = true } = {}) {
             if (stopped) return;
-            if (!root.contains(select) || !select.matches(selector) || !replaceExisting && hasOtherPicker(select) || select.multiple) {
+            if (!root.contains(select) || !select.matches(selector) || !replaceExisting && hasOtherPicker(select) || select.multiple !== multiple) {
                 destroy();
                 return;
             }
@@ -431,7 +446,8 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
             if (lastValue !== select.value || lastIndex !== select.selectedIndex || lastDisabled !== select.disabled) {
                 const option = select.selectedOptions[0];
                 if (caption) {
-                    caption.textContent = option?.label || '请选择';
+                    const count = select.selectedOptions.length;
+                    caption.textContent = multiple && count > 1 ? `已选 ${count} 项` : option?.label || select.dataset.placeholder || '请选择';
                     trigger.title = caption.textContent;
                     const label = selectLabel(select);
                     trigger.setAttribute('aria-label', label);
@@ -443,7 +459,7 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
                 lastDisabled = select.disabled;
                 if (!panel.hidden) {
                     const current = matches.findIndex(entry => entry.option.selected);
-                    if (current >= 0) setHighlight(current);
+                    if (!multiple && current >= 0) setHighlight(current);
                     else render();
                 }
             }
@@ -465,12 +481,16 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
             entries = Array.from(select.options, (option, index) => {
                 const group = option.parentElement?.tagName === 'OPTGROUP' ? option.parentElement : null;
                 const label = option.label;
-                return { option, index, label, group: group?.label ?? '', groupNode: group, groupKey: groupKeys.get(group) ?? null,
-                    disabled: option.disabled || Boolean(group?.disabled), hidden: option.hidden || Boolean(group?.hidden), searchable: `${label} ${option.value} ${group?.label ?? ''}`.toLocaleLowerCase() };
+                const parentId = group?.dataset.cwParentGroup;
+                return { option, index, label, group: group?.dataset.cwChildName ?? group?.label ?? '', groupNode: group, groupKey: groupKeys.get(group) ?? null,
+                    parentKey: parentId ? `id:${parentId}` : null, parentName: group?.dataset.cwParentName,
+                    disabled: option.disabled || Boolean(group?.disabled), hidden: option.hidden || Boolean(group?.hidden),
+                    searchable: `${label} ${option.value} ${group?.label ?? ''} ${option.dataset.cwSearch ?? ''}`.toLocaleLowerCase() };
             }).filter(entry => !entry.hidden);
             if (autoGroup && !/^model_.*_select$/.test(select.id)) entries = groupSelectEntries(entries).map(entry => ({ ...entry,
-                searchable: `${entry.label} ${entry.option.value} ${entry.group}`.toLocaleLowerCase() }));
+                searchable: `${entry.label} ${entry.option.value} ${entry.group} ${entry.parentName ?? ''}`.toLocaleLowerCase() }));
             entryGroupKeys = new Set(entries.filter(entry => entry.group).map(entry => entry.groupKey));
+            for (const entry of entries) if (entry.parentKey) entryGroupKeys.add(entry.parentKey);
             entriesDirty = false;
         }
 
@@ -506,6 +526,7 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
                     const heading = documentRef.createElement('button');
                     heading.type = 'button';
                     heading.className = 'cw-picker-group cw-picker-group-toggle';
+                    if (item.nested) heading.classList.add('cw-picker-nested');
                     heading.dataset.groupKey = item.groupKey;
                     heading.setAttribute('aria-expanded', String(item.expanded));
                     heading.setAttribute('aria-label', `${item.expanded ? '收起' : '展开'} ${item.group} (${item.count})`);
@@ -531,6 +552,7 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
                 const entry = matches[item.matchIndex];
                 const row = documentRef.createElement('div');
                 row.className = 'cw-picker-option' + (entry.group ? ' cw-picker-group-child' : '') + (item.matchIndex === highlighted ? ' cw-picker-highlighted' : '');
+                if (entry.parentKey) row.classList.add('cw-picker-nested');
                 row.id = `${id}-option-${entry.index}`;
                 row.dataset.matchIndex = String(item.matchIndex);
                 row.setAttribute('role', 'option');
@@ -539,6 +561,12 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
                 row.setAttribute('aria-posinset', String(item.matchIndex + 1));
                 row.setAttribute('aria-setsize', String(matches.length));
                 row.textContent = entry.label || '（空）';
+                if (entry.option.hasAttribute('data-cw-folder')) {
+                    const icon = documentRef.createElement('i');
+                    icon.className = 'fa-solid fa-folder';
+                    icon.setAttribute('aria-hidden', 'true');
+                    row.prepend(icon, ' ');
+                }
                 row.title = entry.label;
                 fragment.append(row);
             }
@@ -551,7 +579,8 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
             }
             list.replaceChildren(fragment);
             updateGroupState();
-            status.textContent = matches.length === filteredCount ? `${filteredCount} 项` : `${filteredCount} 项 · 显示 ${matches.length} 项`;
+            status.textContent = multiple ? `已选 ${select.selectedOptions.length} 项`
+                : matches.length === filteredCount ? `${filteredCount} 项` : `${filteredCount} 项 · 显示 ${matches.length} 项`;
             const activeRow = list.querySelector(`[data-match-index="${highlighted}"]`);
             if (activeRow) search.setAttribute('aria-activedescendant', activeRow.id);
             else search.removeAttribute('aria-activedescendant');
@@ -563,18 +592,29 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
             const filtered = entries.filter(entry => terms.every(term => entry.searchable.includes(term)));
             filteredCount = filtered.length;
             const counts = new Map();
-            for (const entry of filtered) if (entry.groupKey) counts.set(entry.groupKey, (counts.get(entry.groupKey) ?? 0) + 1);
+            for (const entry of filtered) {
+                if (entry.groupKey) counts.set(entry.groupKey, (counts.get(entry.groupKey) ?? 0) + 1);
+                if (entry.parentKey) counts.set(entry.parentKey, (counts.get(entry.parentKey) ?? 0) + 1);
+            }
             const searching = terms.length > 0;
             matches = [];
             rows = [];
             rowForMatch = [];
-            let group = null;
+            let rootKey = null, childKey = null;
+            const isExpanded = key => searching || !collapsedGroups.has(key);
             for (const entry of filtered) {
-                const expanded = searching || !collapsedGroups.has(entry.groupKey);
-                if (entry.group && entry.groupKey !== group) rows.push({ group: entry.group, groupKey: entry.groupKey,
-                    expanded, count: counts.get(entry.groupKey) });
-                group = entry.groupKey;
-                if (entry.group && !expanded) continue;
+                const key = entry.parentKey ?? entry.groupKey;
+                if (key !== rootKey) {
+                    rootKey = key;
+                    childKey = null;
+                    if (key) rows.push({ group: entry.parentName ?? entry.group, groupKey: key, expanded: isExpanded(key), count: counts.get(key) });
+                }
+                if (!isExpanded(key)) continue;
+                if (entry.parentKey && childKey !== entry.groupKey) {
+                    childKey = entry.groupKey;
+                    rows.push({ group: entry.group, groupKey: childKey, expanded: isExpanded(childKey), count: counts.get(childKey), nested: true });
+                }
+                if (!isExpanded(entry.groupKey)) continue;
                 const matchIndex = matches.length;
                 matches.push(entry);
                 rowForMatch.push(rows.length);
@@ -644,11 +684,18 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
             if (!entry || entry.disabled || entry.hidden || select.disabled) return;
             // Options can be replaced by another extension while the picker is open.
             if (!entry.option.isConnected || entry.option.closest('select') !== select) { entriesDirty = true; filter(); return; }
-            select.selectedIndex = entry.option.index;
-            close({ focus: true });
+            if (multiple) {
+                entry.option.selected = !entry.option.selected;
+                highlighted = index;
+            } else {
+                select.selectedIndex = entry.option.index;
+                close({ focus: true });
+            }
             select.dispatchEvent(new windowRef.CustomEvent('change', { bubbles: true, detail: { connectionWorkbenchUserSelection: true } }));
-            lastValue = null;
-            sync();
+            if (!multiple) {
+                lastValue = null;
+                sync();
+            }
         }
 
         function move(direction) {
@@ -739,7 +786,7 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
                     const metrics = metricsDirty;
                     metricsDirty = false;
                     sync({ metrics });
-                    if (!panel.hidden && entriesDirty) filter({ preferredOption: select.selectedOptions[0] });
+                    if (!panel.hidden && entriesDirty) filter({ reset: !multiple, preferredOption: multiple ? matches[highlighted]?.option : select.selectedOptions[0] });
                 } catch (error) { report(error); destroy(); }
             }, 0);
         });
@@ -814,7 +861,7 @@ export function installSearchableSelects({ root = document, selectors = DEFAULT_
         const candidates = Array.from(root.querySelectorAll(selector));
         if (root.matches?.(selector)) candidates.unshift(root);
         for (const select of candidates) {
-            if (select.tagName !== 'SELECT' || select.multiple || installedPickers.has(select) || select.classList.contains('cw-picker-native') || !replaceExisting && hasOtherPicker(select)) continue;
+            if (select.tagName !== 'SELECT' || (select.multiple && (!allowMultiple || nativeControl)) || installedPickers.has(select) || select.classList.contains('cw-picker-native') || !replaceExisting && hasOtherPicker(select)) continue;
             try { createPicker(select); } catch (error) { report(error); pickers.get(select)?.destroy(); }
         }
     }

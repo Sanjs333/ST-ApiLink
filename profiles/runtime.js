@@ -16,11 +16,12 @@ import { PROFILE_FIELD, captureMetadata, ensureNoProxyPreset, normalizeMetadata,
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
 import { rebindProfileSecret } from '../secrets/deduplication.js';
 import { PROXY_AUTH_SOURCES, connectionFieldMatches, createUsageHistory, observeUsageRequests, requestMatchesConnection } from './usage.js';
-import { readProfileGroups, isGroupableProfile as groupable, sameProfileAddress, suggestProfileGroups, modelVariant, stableGroupValue } from './groups.js';
+import { readProfileGroups, groupDestinations, isGroupableProfile as groupable, sameProfileAddress, suggestProfileGroups, modelVariant, stableGroupValue } from './groups.js';
 import { saveProfileSettings } from './persistence.js';
 import { installCustomUrlUndo } from './custom-url-undo.js';
 import { suppressUnchangedPresetRegexNotice } from './regex-notifications.js';
 import { createConnectionStatusCheck } from './connection-status.js';
+import { createProfileWebsite } from './website.js';
 import { createPresetSwitchGuard } from './preset-switch.js';
 import { confirmUnsavedPresetSwitch } from './dialogs.js';
 
@@ -125,42 +126,57 @@ export function createProfileRuntime({ models, onError = console.error, onChange
     const groupFor = profile => { updateGroupCache(); return cachedMembership.get(typeof profile === 'string' ? profile : profile?.id) ?? null; };
     const writeGroups = value => { groupSettings().groups = value; saveSettingsDebounced(); syncProfileList(); };
     const checkGroupName = (name, id = null) => {
-        if (typeof name !== 'string' || !name.trim() || name.trim().length > 128 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('请输入有效的连接组名称（最多 128 个字符）。');
-        if (groups().some(group => group.id !== id && group.name === name.trim())) throw new Error('此连接组名称已存在。');
+        if (typeof name !== 'string' || !name.trim() || name.trim().length > 128 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('请输入有效的分组名称（最多 128 个字符）。');
+        if (groups().some(group => group.id !== id && group.name === name.trim())) throw new Error('此分组名称已存在。');
         return name.trim();
     };
-    const groupRecords = ids => {
-        if (savingGroup) throw new Error('连接组正在保存，请稍后再试。');
+    const groupRecords = (ids, { allowEmpty = false } = {}) => {
+        if (savingGroup) throw new Error('分组正在保存，请稍后再试。');
         const indexed = indexProfiles(profiles());
         const entries = [...new Set(ids)].map(id => indexed.get(id));
-        if (!entries.length || entries.some(profile => !profile)) throw new Error('请先选择仍然存在的连接方案。');
-        if (entries.some(profile => profile.mode !== 'cc')) throw new Error('连接组仅支持聊天补全方案。');
+        if ((!allowEmpty && !entries.length) || entries.some(profile => !profile)) throw new Error('请先选择仍然存在的连接方案。');
+        if (entries.some(profile => profile.mode !== 'cc')) throw new Error('分组仅支持聊天补全方案。');
         if (entries.some(profile => !groupable(profile))) throw new Error('此方案继承当前连接，请先保存完整连接再归组。');
         return entries;
     };
     const assignGroup = (ids, groupId) => {
         const entries = groupRecords(ids), list = groups();
         const target = groupId == null ? null : list.find(group => group.id === groupId);
-        if (groupId != null && !target) throw new Error('连接组已不存在，请刷新后重试。');
-        const targetIds = new Set(target?.profileIds), selectedIds = new Set(ids);
-        const members = target ? profiles().filter(profile => targetIds.has(profile.id) && !selectedIds.has(profile.id)) : [];
-        const base = members[0] ?? entries[0];
-        if (target && [...members, ...entries].some(profile => !sameProfileAddress(base, profile, proxies))) throw new Error('只有地址相同的方案才能归入同一连接组；未填写地址的原生服务按来源和地址设置识别。');
+        if (groupId != null && !target) throw new Error('分组已不存在，请刷新后重试。');
         const moving = new Set(entries.map(profile => profile.id));
         for (const group of list) group.profileIds = group.profileIds.filter(id => !moving.has(id));
         if (target) target.profileIds.push(...moving);
         writeGroups(list);
         return target;
     };
-    const createGroup = (name, ids) => {
-        name = checkGroupName(name);
-        const entries = groupRecords(ids);
-        if (entries.some(profile => !sameProfileAddress(entries[0], profile, proxies))) throw new Error('只有地址相同的方案才能创建同一连接组；未填写地址的原生服务按来源和地址设置识别。');
-        const list = groups(), moving = new Set(entries.map(profile => profile.id));
-        for (const group of list) group.profileIds = group.profileIds.filter(id => !moving.has(id));
-        const group = { id: uuidv4(), name, profileIds: [...moving] };
-        list.push(group); writeGroups(list); return group;
+    const saveGroup = (id, name, ids, childIds) => {
+        name = checkGroupName(name, id);
+        const list = groups();
+        const target = id ? list.find(group => group.id === id) : { id: uuidv4(), profileIds: [] };
+        if (!target) throw new Error('分组已不存在。');
+        const moving = new Set(ids);
+        const current = new Set(target.profileIds);
+        groupRecords([...moving].filter(key => !current.has(key)), { allowEmpty: true });
+        const children = new Set(childIds);
+        const parents = new Set(list.map(group => group.parentId).filter(Boolean));
+        const selected = list.filter(group => children.has(group.id));
+        if (selected.length !== children.size || selected.some(group => target.parentId || group.id === id
+            || parents.has(group.id)
+            || group.profileIds.some(key => moving.has(key)))) {
+            throw new Error('连接组已变更，请重新选择。');
+        }
+        for (const group of list) {
+            group.profileIds = group.profileIds.filter(key => !moving.has(key));
+            if (children.has(group.id)) group.parentId = target.id;
+            else if (group.parentId === id) delete group.parentId;
+        }
+        target.name = name;
+        target.profileIds = [...moving];
+        if (!id) list.push(target);
+        writeGroups(list);
+        return target;
     };
+    const createGroup = (name, ids, childIds = []) => saveGroup(null, name, ids, childIds);
     const usage = createUsageHistory({ getSettings: () => {
         if (!extension_settings.connectionWorkbench) extension_settings.connectionWorkbench = { version: 1, models: {} };
         return extension_settings.connectionWorkbench;
@@ -519,12 +535,17 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             const nodes = [new Option('未选择方案', '')];
             const byId = new Map(entries.map(profile => [profile.id, profile]));
             const memberIds = new Set(grouped.flatMap(group => group.profileIds));
-            for (const group of grouped) {
+            for (const group of groupDestinations(grouped)) {
                 const members = group.profileIds.map(id => byId.get(id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
                 if (!members.length) continue;
                 const node = document.createElement('optgroup');
                 node.label = group.name;
                 node.dataset.cwConnectionGroup = group.id;
+                if (group.parentId) {
+                    node.dataset.cwParentGroup = group.parentId;
+                    node.dataset.cwParentName = group.parentName;
+                    node.dataset.cwChildName = group.childName;
+                }
                 node.append(...members.map(profile => new Option(profile.name, profile.id)));
                 nodes.push(node);
             }
@@ -548,8 +569,8 @@ export function createProfileRuntime({ models, onError = console.error, onChange
 
     async function saveGroupMembership(profile, previous, next, expectedProxy = null) {
         const group = groupFor(profile);
-        if (!group || groupable(next) && sameProfileAddress(previous, next, proxies)) return false;
-        if (savingGroup) throw new Error('连接组正在保存，请稍后再试。');
+        if (!group || groupable(next)) return false;
+        if (savingGroup) throw new Error('分组正在保存，请稍后再试。');
         const oldGroups = structuredClone(groupSettings().groups ?? []);
         groupSettings().groups = groups().map(entry => ({ ...entry, profileIds: entry.profileIds.filter(id => id !== profile.id) }));
         savingGroup = true;
@@ -799,8 +820,9 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         }
     }
     const runtime = {
+        website: createProfileWebsite({ getProfile: selected, getProxies: () => proxies, getSettings: groupSettings, saveSettings: saveSettingsDebounced }),
         profiles, selected, capture, currentCredential, currentProxy, noProxyName, syncProfileList, isNoKey, keyContext, toggleNoKey, usage,
-        groups, groupFor, createGroup, assignGroup, currentGroupSuggestion,
+        groups, groupFor, createGroup, saveGroup, assignGroup, currentGroupSuggestion,
         hasUnsavedChanges, hasCredentialChanges, restoreDraftCredential, newConnectionName, validateNewConnectionName, isSwitching: () => pendingSwitches > 0,
         isCredentialInUse({ key, id }) {
             const current = currentCredential();
@@ -817,15 +839,18 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             if (!groupable(base)) return [];
             return profiles().filter(entry => entry.id !== base.id && groupable(entry) && !groupFor(entry) && sameProfileAddress(base, entry, proxies));
         },
+        sameAddress(left, right) { return sameProfileAddress(left, right, proxies); },
         renameGroup(id, name) {
-            if (savingGroup) throw new Error('连接组正在保存，请稍后再试。');
+            if (savingGroup) throw new Error('分组正在保存，请稍后再试。');
             const list = groups(), group = list.find(entry => entry.id === id);
-            if (!group) throw new Error('连接组已不存在。');
+            if (!group) throw new Error('分组已不存在。');
             group.name = checkGroupName(name, id); writeGroups(list); return group;
         },
         removeGroup(id) {
-            if (savingGroup) throw new Error('连接组正在保存，请稍后再试。');
-            writeGroups(groups().filter(group => group.id !== id));
+            if (savingGroup) throw new Error('分组正在保存，请稍后再试。');
+            const remaining = groups().filter(group => group.id !== id);
+            for (const group of remaining) if (group.parentId === id) delete group.parentId;
+            writeGroups(remaining);
         },
         async batch(action) {
             batchDepth++;
@@ -838,7 +863,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             if (main_api !== 'openai') throw new Error('请先选择聊天补全，再保存连接方案。');
             if (!name.trim() || profiles().some(profile => profile.name === name.trim())) throw new Error('请输入未使用的方案名称。');
             if (verifyPersistence && newGroupName !== undefined) {
-                if (savingGroup) throw new Error('连接组正在保存，请稍后再试。');
+                if (savingGroup) throw new Error('分组正在保存，请稍后再试。');
                 newGroupName = checkGroupName(newGroupName);
             }
             const previousSelection = extension_settings.connectionManager?.selectedProfile ?? null;
@@ -868,7 +893,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                     profile.exclude = (profile.exclude ?? []).filter(field => field !== 'proxy');
                 }
                 if (verifyPersistence && newGroupName !== undefined) {
-                    if (!groupable(profile) || !sameProfileAddress(profile, profile, proxies)) throw new Error('请先保存完整、有效的连接地址再创建连接组。');
+                    if (!groupable(profile)) throw new Error('请先保存完整的连接方案再创建分组。');
                     const list = groups();
                     const original = profiles().find(entry => entry.id === previousSelection);
                     const profileIds = [profile.id];
@@ -880,11 +905,11 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                     const list = groups();
                     const suggestion = suggestProfileGroups(profile, profiles(), list, proxies, previousSelection);
                     if (groupId !== undefined && !suggestion.groups.some(group => group.id === groupId)) {
-                        throw new Error('所选连接组已不存在或不再匹配当前地址，请重新选择。');
+                        throw new Error('所选分组已不存在，请重新选择。');
                     }
                     const targetId = groupId ?? suggestion.defaultGroupId;
                     if (targetId !== null) {
-                        if (savingGroup) throw new Error('连接组正在保存，请稍后再试。');
+                        if (savingGroup) throw new Error('分组正在保存，请稍后再试。');
                         previousGroups = groupSettings().groups;
                         nextGroups = list.map(group => group.id === targetId
                             ? { ...group, profileIds: [...group.profileIds, profile.id] } : group);
@@ -1211,9 +1236,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             if (copy[PROFILE_FIELD]) copy[PROFILE_FIELD] = normalizeMetadata(copy[PROFILE_FIELD]);
             if (copy['custom-connection'] && !copy['custom-connection'].excluded) copy['custom-connection'] = validateCustomSnapshot(copy['custom-connection']);
             let group = groupId ? groups().find(entry => entry.id === groupId) : groupFor(profile);
-            if (groupId && !group) throw new Error('连接组已不存在。');
-            const indexed = indexProfiles(profiles());
-            if (group && group.profileIds.some(id => !sameProfileAddress(profile, indexed.get(id), proxies))) throw new Error('此方案与连接组的地址不同。');
+            if (groupId && !group) throw new Error('分组已不存在。');
             if (models && Object.hasOwn(CUSTOM_MODEL_SOURCES, profileSource(copy))) models.ensureOption(profileSource(copy), copy.model);
             const previousGroups = structuredClone(groupSettings().groups ?? []);
             if (!group) {
@@ -1355,6 +1378,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         cleanup() {
             disposed = true; credentialBeforeNone = null; stopRequestObserver(); usage.cleanup();
             connectionStatus.cleanup();
+            runtime.website.cleanup();
             for (const remove of listeners) remove();
             if (groups().some(group => group.profileIds.length)) syncProfileList(true);
         },

@@ -15,6 +15,7 @@ import { element, button, dialog, showError, themedPopupOptions } from '../ui/co
 import { fetchModelList, mergeModelSuggestions, supportsModelDiscovery } from '../models/discovery.js';
 import { installModelPicker } from '../models/picker.js';
 import { manageProxyPresets } from './proxies.js';
+import { parseWebsite } from './website.js';
 import { createParameterPresetControls } from '../parameters/editor.js';
 import { installSearchableSelects } from '../ui/select.js';
 
@@ -59,7 +60,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
     const connectionGroup = runtime.groupFor?.(profile);
     if (connectionGroup) controls.append(element('div', {
         class: 'cw-note cw-group-editor-note',
-        text: `连接组「${connectionGroup.name}」按地址归类；此方案的密钥、模型、API 来源、代理和附加参数独立保存。更换到其他地址时，此方案会移出原组。`,
+        text: `此方案属于分组「${connectionGroup.name}」。密钥、模型、API 来源、代理和附加参数独立保存。`,
     }));
     const status = element('div', { class: 'cw-progress cw-note', role: 'status' });
     const modelStatus = element('span', { class: 'cw-model-status cw-note', role: 'status' });
@@ -230,6 +231,31 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
     }) : null;
     if (parameterControls) customContainer.prepend(parameterControls.root);
     const endpointField = field('API 地址', endpoint);
+    const website = element('input', { class: 'text_pole', type: 'url', placeholder: 'https://example.com', autocomplete: 'off', spellcheck: false });
+    const websiteField = field('网站网址（可选）', website);
+    const websiteNote = websiteField.querySelector('.cw-field-note');
+    const websiteDrafts = new Map();
+    let websiteKey, savedWebsite;
+
+    function draftWebsiteKey() {
+        const fields = {
+            custom_url: endpoint.value, azure_base_url: azureFields.azure_base_url.value,
+            vertexai_auth_mode: vertexMode.value, vertexai_region: region.value.trim(),
+        };
+        const selectedProxy = proxy.value.startsWith('preset:') ? { mode: 'preset', name: proxy.value.slice(7) } : { mode: proxy.value };
+        return runtime.website.keyFor({ id: profile.id, mode: 'cc', [PROFILE_FIELD]: { source: source.value, fields, proxy: selectedProxy } });
+    }
+    const initialWebsiteKey = draftWebsiteKey();
+    function refreshWebsite() {
+        const draftKey = draftWebsiteKey();
+        const key = !creating && draftKey === initialWebsiteKey ? runtime.website.keyFor(original) : draftKey;
+        if (websiteKey === key) return;
+        if (websiteKey) websiteDrafts.set(websiteKey, website.value);
+        websiteKey = key;
+        savedWebsite = runtime.website.read(key);
+        website.value = websiteDrafts.get(key) ?? savedWebsite;
+        websiteNote.textContent = key.startsWith('address:') ? '同 API 地址共用' : '';
+    }
     keyRow.append(element('div', { class: 'cw-field-heading' }, [element('span', { text: '密钥' }), keyText]),
         element('div', { class: 'cw-field-inline' }, [button('选择密钥', async () => {
         try {
@@ -314,6 +340,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         return entries;
     }
     function refreshModelContext() {
+        refreshWebsite();
         refreshSaveState();
         const next = modelContextValue();
         if (next === modelContext) return;
@@ -451,14 +478,17 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                     : Object.values(selected === 'azure_openai' ? azureFields : discoveryFields[selected] ?? {}).map(input => input.value.trim()),
         };
     }
+    function connectionChanged() {
+        return JSON.stringify(formState()) !== JSON.stringify(initialForm);
+    }
     function refreshSaveState() {
         if (!initialForm) return;
-        const changed = JSON.stringify(formState()) !== JSON.stringify(initialForm);
+        const changed = website.value.trim() !== savedWebsite || connectionChanged();
         save.disabled = saving || deleting || detachingBinding || !name.value.trim() || creating && !model.value.trim() || !creating && !changed;
     }
     const onFormChange = event => {
         if (!saving && !deleting && !detachingBinding) status.textContent = '';
-        if (event.target === model) refreshSaveState();
+        if (event.target === model || event.target === website) refreshSaveState();
         else if (event.target === endpoint) renderKey();
         else refreshModelContext();
     };
@@ -468,6 +498,19 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
 
     const save = button('保存', async () => {
         if (save.disabled) return;
+        const websiteChanged = website.value.trim() !== savedWebsite;
+        const url = parseWebsite(website.value);
+        if (websiteChanged && website.value.trim() && !url) {
+            status.textContent = '请输入有效的 HTTP 或 HTTPS 网址。';
+            website.focus();
+            return;
+        }
+        if (!creating && websiteChanged && !connectionChanged()) {
+            runtime.website.save(profile, url);
+            finished = true;
+            root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
+            return;
+        }
         saving = true;
         refreshSaveState();
         status.textContent = '正在保存方案…';
@@ -475,7 +518,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         const controlStates = [...controls.querySelectorAll('input, select, textarea, button')].map(control => [control, control.disabled]);
         for (const [control] of controlStates) control.disabled = true;
         try {
-            const inputState = () => JSON.stringify([name.value, model.value, modelContextValue(), presetBinding.value, reasoningBinding.value,
+            const inputState = () => JSON.stringify([name.value, model.value, website.value, modelContextValue(), presetBinding.value, reasoningBinding.value,
                 Object.values(customParameters)]);
             const savingState = inputState();
             const updated = structuredClone(original);
@@ -528,6 +571,9 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
             else {
                 if (updated.model && Object.hasOwn(CUSTOM_MODEL_SOURCES, selectedSource)) models.ensureOption(selectedSource, updated.model);
                 await runtime.save(profile, updated);
+            }
+            if (websiteChanged) runtime.website.save(created ?? profile, url);
+            if (!creating) {
                 const current = runtime.selected();
                 if (current?.id === profile.id && !await runtime.select(current, { skipUnsavedCheck: true })) {
                     status.textContent = '连接方案已保存，已取消切换。当前预设和连接保持不变。';
@@ -565,7 +611,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
     root.append(element('h3', { text: creating ? '新建连接方案' : '编辑连接方案' }), controls, element('div', { class: 'cw-footer' }, [...(creating ? [] : [remove]), save]), status);
     controls.append(element('div', { class: 'cw-fields cw-profile-basics' }, [field('方案名称', name), field('API 来源', source)]),
         endpointField, azureContainer, vertexFields, ...Object.values(discoveryContainers),
-        modelField, keyRow, proxyField, optionalBindings, customContainer);
+        websiteField, modelField, keyRow, proxyField, optionalBindings, customContainer);
     refreshSource();
     initialForm = formState();
     refreshSaveState();

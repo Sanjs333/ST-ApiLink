@@ -1,6 +1,26 @@
 import { PROFILE_FIELD, profileSource, draftFingerprint as stableGroupValue } from './state.js';
 import { PROXY_AUTH_SOURCES } from './usage.js';
 
+/** Parent membership is a link. Profiles still belong to exactly one group. */
+function groupTree(groups) {
+    const nodes = new Map(groups.map(group => [group.id, { ...group, children: [], count: group.profileIds.length }]));
+    const roots = [];
+    for (const node of nodes.values()) {
+        const parent = nodes.get(node.parentId);
+        if (parent) {
+            parent.children.push(node);
+            parent.count += node.count;
+        } else roots.push(node);
+    }
+    return roots;
+}
+
+export function groupDestinations(groups) {
+    return groupTree(groups).flatMap(parent => [parent, ...parent.children.map(child => ({
+        ...child, parentName: parent.name, childName: child.name, name: `${parent.name} / ${child.name}`,
+    }))]);
+}
+
 /** Keep usage order within connections and stable keys for continuous scrolling. */
 export function buildProfileGroupRows(profiles, groups, { collapsed = new Set(), searching = false, multi = false, emptyGroupIds = [] } = {}) {
     if (!groups.length) return [...profiles];
@@ -22,13 +42,26 @@ export function buildProfileGroupRows(profiles, groups, { collapsed = new Set(),
         const group = groupsById.get(id);
         if (group && !group.profileIds.length && !buckets.has(id)) buckets.set(id, { group, profiles: [] });
     }
-    const rows = [];
-    for (const { group, profiles: members } of buckets.values()) {
-        const expanded = !group || searching || multi || !collapsed.has(group.id);
-        rows.push({ id: `cw-group:${group?.id ?? 'ungrouped'}`, kind: 'group', group,
-            profileIds: members.map(profile => profile.id), count: members.length, expanded });
-        if (expanded) rows.push(...members);
+    const roots = new Map();
+    for (const bucket of buckets.values()) {
+        const parent = groupsById.get(bucket.group?.parentId) ?? bucket.group;
+        const key = parent?.id ?? '';
+        if (!roots.has(key)) roots.set(key, { group: parent, profiles: [], children: [] });
+        const root = roots.get(key);
+        if (parent === bucket.group) root.profiles = bucket.profiles;
+        else root.children.push(bucket);
     }
+    const rows = [];
+    function append({ group, profiles: members, children = [] }) {
+        const expanded = !group || searching || multi || !collapsed.has(group.id);
+        const count = members.length + children.reduce((total, child) => total + child.profiles.length, 0);
+        rows.push({ id: `cw-group:${group?.id ?? 'ungrouped'}`, kind: 'group', group,
+            profileIds: members.map(profile => profile.id), count, expanded });
+        if (!expanded) return;
+        rows.push(...members);
+        for (const child of children) append(child);
+    }
+    for (const root of roots.values()) append(root);
     return rows;
 }
 
@@ -38,7 +71,7 @@ export function isGroupableProfile(profile) {
     return profile?.mode === 'cc' && !profile['custom-connection']?.excluded && !(profile.exclude ?? []).includes('api');
 }
 
-function normalizeAddress(value) {
+export function normalizeAddress(value) {
     if (typeof value !== 'string' || !value.trim()) return null;
     try {
         const url = new URL(value.trim());
@@ -89,7 +122,7 @@ export function sameProfileAddress(left, right, proxyPresets = []) {
         && equalProfileAddresses(profileAddress(left, proxyPresets), profileAddress(right, proxyPresets));
 }
 
-/** Prefer the source profile's group, otherwise only default a unique, known destination. */
+/** Keep every group available while suggesting the source profile's group when possible. */
 export function suggestProfileGroups(profile, records, groups, proxyPresets = [], preferredProfileId = null) {
     const fixedAddress = entry => {
         if (!isGroupableProfile(entry)) return null;
@@ -98,19 +131,20 @@ export function suggestProfileGroups(profile, records, groups, proxyPresets = []
         return address.address || address.nativeSource ? address : null;
     };
     const address = fixedAddress(profile);
-    if (!address) return { groups: [], defaultGroupId: null, sourceProfile: null };
+    const preferredSource = records.find(entry => entry.id === preferredProfileId && isGroupableProfile(entry)) ?? null;
+    if (!address) return { groups, defaultGroupId: groups.find(group => group.profileIds.includes(preferredProfileId))?.id ?? null, sourceProfile: preferredSource };
     const sameAddressProfiles = records.filter(entry => {
         const entryAddress = fixedAddress(entry);
         return typeof entry.name === 'string' && entry.name.trim() && entryAddress && equalProfileAddresses(address, entryAddress);
     });
-    const sourceProfile = sameAddressProfiles.find(entry => entry.id === preferredProfileId) ?? sameAddressProfiles[0] ?? null;
+    const sourceProfile = preferredSource ?? sameAddressProfiles[0] ?? null;
     const indexed = new Map(records.map(entry => [entry.id, entry]));
     const matching = groups.filter(group => group.profileIds.length && group.profileIds.every(id => {
         const memberAddress = fixedAddress(indexed.get(id));
         return memberAddress && equalProfileAddresses(address, memberAddress);
     }));
-    const preferred = matching.find(group => group.profileIds.includes(preferredProfileId));
-    return { groups: matching, defaultGroupId: preferred?.id ?? (matching.length === 1 ? matching[0].id : null), sourceProfile };
+    const preferredGroup = groups.find(group => group.profileIds.includes(preferredProfileId));
+    return { groups, defaultGroupId: preferredGroup?.id ?? (matching.length === 1 ? matching[0].id : null), sourceProfile };
 }
 
 export function modelVariant(profile, { model, name, id }) {
@@ -139,7 +173,10 @@ export function readProfileGroups(settings, profiles) {
         groupIds.add(value.id);
         const profileIds = [...new Set(Array.isArray(value.profileIds) ? value.profileIds : [])].filter(id => available.has(id) && !assigned.has(id));
         profileIds.forEach(id => assigned.add(id));
-        result.push({ id: value.id, name: value.name, profileIds });
+        result.push({ id: value.id, name: value.name, profileIds, parentId: value.parentId });
     }
+    // Only accept a direct link to a root, including when reading stale or cyclic data.
+    const roots = new Set(result.filter(group => !groupIds.has(group.parentId)).map(group => group.id));
+    for (const group of result) if (!roots.has(group.parentId)) delete group.parentId;
     return result;
 }

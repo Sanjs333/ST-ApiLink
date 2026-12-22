@@ -30,6 +30,7 @@ import { installApiParameterLocalization } from './native/api-parameter-localiza
 import { listMergedModels, removeMergedModel } from './models/legacy.js';
 import { matchesIdleDays, compareUsageTimes, describeUsage } from './profiles/usage.js';
 import { createProfileGroupControls } from './profiles/group-controls.js';
+import { groupDestinations } from './profiles/groups.js';
 import { createParameterPresetStore } from './parameters/store.js';
 import { installNativeParameterPresets } from './native/parameters.js';
 import { installNativeModelControls } from './native/models.js';
@@ -182,6 +183,7 @@ export async function init() {
             newConnectionButton.disabled = pendingProfileSwitch || pendingProfileSave;
         }
         projectProfileControls();
+        runtime.website.refresh();
         projectCustomKeyRow();
     }
 
@@ -320,12 +322,12 @@ export async function init() {
 
     function notifyProfileCreated(profile, message) {
         const groupName = runtime.groupFor(profile)?.name;
-        notifyProfileSaved(profile, message, groupName ? `已归入连接组「${groupName}」。` : '');
+        notifyProfileSaved(profile, message, groupName ? `已归入分组「${groupName}」。` : '');
     }
 
     function notifyProfileUpdated(profile, previousGroupName) {
         const detached = previousGroupName && !runtime.groupFor(profile);
-        notifyProfileSaved(profile, undefined, detached ? `已移出连接组「${previousGroupName}」。` : '');
+        notifyProfileSaved(profile, undefined, detached ? `已移出分组「${previousGroupName}」。` : '');
     }
 
     function editSavedProfile(profile) {
@@ -365,8 +367,8 @@ export async function init() {
             class: 'text_pole', value: runtime.newConnectionName?.() || `${originalName || sourceLabel(oai_settings.chat_completion_source)} ${getChatCompletionModel() || ''}`.trim(),
             autocomplete: 'off', 'aria-label': '方案名称',
         });
-        const group = element('select', { class: 'text_pole', 'aria-label': '连接组' });
-        const groupField = field('连接组', group);
+        const group = element('select', { class: 'text_pole', 'aria-label': '分组' });
+        const groupField = field('分组', group);
         const source = oai_settings.chat_completion_source;
         const address = source === 'custom' ? oai_settings.custom_url
             : source === 'azure_openai' ? oai_settings.azure_base_url : oai_settings.reverse_proxy;
@@ -374,22 +376,22 @@ export async function init() {
         try { if (address) suggestedGroupName = new URL(address).host; } catch { suggestedGroupName = sourceLabel(source); }
         const groupName = element('input', {
             class: 'text_pole', value: originalName || suggestedGroupName, maxLength: 128,
-            autocomplete: 'off', 'aria-label': '连接组名称',
+            autocomplete: 'off', 'aria-label': '分组名称',
         });
-        const groupNameField = field('连接组名称', groupName);
+        const groupNameField = field('分组名称', groupName);
         const status = element('div', { class: 'cw-progress cw-note', role: 'status' });
-        const chooseGroup = '请选择连接组、新建连接组或不分组。';
+        const chooseGroup = '请选择分组、新建分组或不分组。';
         function setGroupOptions(groups, choice) {
             const available = choice === '' || choice === 'new' || groups.some(entry => entry.id === choice);
-            const options = [...groups.map(entry => new Option(entry.name, entry.id)),
-                new Option(groups.length ? '新建连接组…' : '创建', 'new'), new Option(groups.length ? '不分组' : '暂不分组', '')];
+            const options = [...groupDestinations(groups).map(entry => new Option(entry.name, entry.id)),
+                new Option(groups.length ? '新建分组…' : '创建', 'new'), new Option(groups.length ? '不分组' : '暂不分组', '')];
             if (!available) {
-                const placeholder = new Option('请选择连接组');
+                const placeholder = new Option('请选择分组');
                 placeholder.disabled = true;
                 options.unshift(placeholder);
             }
             group.replaceChildren(...options);
-            groupField.firstElementChild.textContent = groups.length ? '连接组' : '创建连接组？';
+            groupField.firstElementChild.textContent = groups.length ? '分组' : '创建分组？';
             if (available) group.value = choice;
             else group.selectedIndex = 0;
             groupNameField.hidden = group.value !== 'new';
@@ -420,7 +422,7 @@ export async function init() {
                 root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
             } catch (error) {
                 if (!setGroupOptions(runtime.currentGroupSuggestion().groups, selection)) {
-                    status.textContent = `原选连接组已不可用，${chooseGroup}`;
+                    status.textContent = `原选分组已不可用，${chooseGroup}`;
                 } else {
                     status.textContent = error.message;
                 }
@@ -447,12 +449,12 @@ export async function init() {
             groupName.disabled = groupNameField.hidden;
             updateSave();
         });
-        root.append(element('h3', { text: draftName ? '选择连接组' : '保存当前连接为新方案' }),
+        root.append(element('h3', { text: draftName ? '选择分组' : '保存当前连接为新方案' }),
             name ? field('方案名称', name) : element('p', { text: `方案名称：${draftName}` }),
             groupField, groupNameField, status,
             element('div', { class: 'cw-footer' }, [save]));
         updateSave();
-        await dialog(root, { okButton: '取消', onClosing: () => !saving || Boolean(created) });
+        await dialog(root, { searchableSelects: 'select', okButton: '取消', onClosing: () => !saving || Boolean(created) });
         if (created) notifyProfileSaved(created, name ? '当前连接已保存为新方案。' : undefined);
         return created;
     }
@@ -532,6 +534,7 @@ export async function init() {
             onEdit: editSavedProfile,
             getSelectedIds: () => [...selection], getMulti: () => multi,
             getSearching: () => Boolean(query.value.trim()),
+            clearSearch: () => { query.value = ''; },
             isBusy: () => busy, onError: showError,
         }) : null;
         const profileTime = profile => runtime.usage?.profileTime(profile.id) ?? null;
@@ -582,6 +585,7 @@ export async function init() {
         }, 'cw-bulk-footer-action');
         const scroller = continuousList(list, profile => {
                 if (profile.kind === 'group') return groups.renderHeading(profile);
+                const owner = runtime.groupFor?.(profile);
                 const problems = runtime.problems(profile);
                 const checkbox = element('input', { type: 'checkbox', value: profile.id, hidden: !multi, checked: selection.has(profile.id), 'aria-label': '选择方案 ' + profile.name, onchange: () => {
                     setSelected(profile.id, checkbox.checked);
@@ -591,7 +595,7 @@ export async function init() {
                 const match = duplicates.get(profile.id);
                 const info = element('div', { class: 'cw-row-info' }, [
                     match ? element('div', { class: 'cw-profile-titleline' }, [title, element('span', { class: 'cw-profile-duplicate', text: '重复' })]) : title,
-                    element('small', { class: 'cw-note', text: [runtime.groupFor?.(profile) ? '' : sourceLabel(profile.api === 'google' ? 'makersuite' : profile.api), profile.model || '未保存模型'].filter(Boolean).join(' · ') }),
+                    element('small', { class: 'cw-note', text: [owner ? '' : sourceLabel(profile.api === 'google' ? 'makersuite' : profile.api), profile.model || '未保存模型'].filter(Boolean).join(' · ') }),
                 ]);
                 if (match) info.append(element('small', { class: 'cw-note', text: duplicateDescription(match) }));
                 const usage = describeUsage(profileTime(profile));
@@ -612,7 +616,8 @@ export async function init() {
                         render();
                     })),
                 ]);
-                const row = element('div', { class: 'cw-list-row cw-profile-row' + (runtime.groupFor?.(profile) ? ' cw-group-member' : '') }, [checkbox, info, actions]);
+                const row = element('div', { class: 'cw-list-row cw-profile-row' + (owner ? ' cw-group-member' : '') }, [checkbox, info, actions]);
+                if (owner?.parentId) row.classList.add('cw-subgroup');
                 return bindListRow(row, {
                     label: match ? `${profile.name}，${duplicateDescription(match)}` : profile.name, isMulti: () => multi, isSelected: () => selection.has(profile.id),
                     isDisabled: () => busy, isCurrent: () => profile.id === runtime.selected()?.id,
@@ -665,7 +670,7 @@ export async function init() {
                 changedRow.cwRefreshState();
                 return;
             }
-            for (const control of list.querySelectorAll('button, input[type="checkbox"]')) if (control.disabled !== busy) control.disabled = busy;
+            for (const control of list.querySelectorAll('.cw-profile-row button, input[type="checkbox"]')) if (control.disabled !== busy) control.disabled = busy;
             for (const checkbox of list.querySelectorAll('input[type="checkbox"]')) {
                 checkbox.hidden = !multi;
                 checkbox.checked = selection.has(checkbox.value);
@@ -730,7 +735,8 @@ export async function init() {
             usageControls.filterRow, bulkControls, selectionNote, list, progress, footer);
         const unsubscribeUsage = runtime.usage?.subscribe(() => render());
         render();
-        try { await dialog(root); } finally { closed = true; managerRender = null; unsubscribeUsage?.(); scroller.cleanup(); }
+        try { await dialog(root, { searchableSelects: '.cw-group-filter' }); }
+        finally { closed = true; managerRender = null; unsubscribeUsage?.(); scroller.cleanup(); }
     }
 
     async function openModels(initialSource = oai_settings.chat_completion_source) {
@@ -919,6 +925,7 @@ export async function init() {
         ...Object.values(CUSTOM_MODEL_SOURCES).map(config => config.selector)].join(', ');
     const labelMounts = labelControls + ', #view_connection_profile, .stcm--btn';
     const observer = new MutationObserver(records => {
+        if (records.some(record => record.target.id === 'connection_profile_details_content')) runtime.website.refresh();
         if (stopped || !records.some(record => record.target instanceof Element
             && (record.target.closest(labelControls) || [...record.addedNodes].some(node => node instanceof Element
                 && (node.matches(labelMounts) || node.querySelector(labelMounts)))))) return;
