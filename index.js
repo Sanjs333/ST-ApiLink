@@ -109,6 +109,7 @@ export async function init() {
     });
     removers.push(secretDraft.cleanup);
     let stopped = false;
+    let replayingConnect = false;
     let pendingProfileSwitch = false;
     let pendingProfileSave = false;
     let releaseApiSave = null;
@@ -158,8 +159,8 @@ export async function init() {
         try {
             if (action === 'discard') {
                 await withProfileSave(async () => {
-                    secretDraft.discard();
-                    if (keyChange?.changed) await runtime.restoreDraftCredential();
+                    if (main_api === 'openai' && secretDraft.hasPending()) await runtime.restoreDraftCredential();
+                    await secretDraft.discard();
                 });
                 return true;
             }
@@ -303,7 +304,11 @@ export async function init() {
             getChosen: () => chat ? runtime.currentCredential() : { key, id: secret_state[key]?.find(item => item.active)?.id },
             onChoose: async entry => {
                 assertContext();
-                if (chat) return runtime.bindCurrent(entry.key, entry.id);
+                if (chat) {
+                    const bound = await runtime.bindCurrent(entry.key, entry.id);
+                    if (bound) await secretDraft.keepOnly(entry.key, entry.id);
+                    return bound;
+                }
                 await rotateSecret(entry.key, entry.id);
                 if (!secret_state[entry.key]?.some(item => item.id === entry.id && item.active)) throw new Error('密钥未能切换，请重试。');
                 return true;
@@ -344,6 +349,7 @@ export async function init() {
             if (current.mode === 'cc') await secretDraft.prepare(current.name);
             if (runtime.selected()?.id !== current.id) throw new Error('当前配置已切换，请重新保存。');
             const saved = await runtime.saveCurrentToSelected();
+            await secretDraft.commit(saved);
             if (previousKey) await secretDraft.removePrevious(previousKey, saved);
             notifyProfileUpdated(saved, previousGroupName);
             return saved;
@@ -356,6 +362,7 @@ export async function init() {
         }
         await secretDraft.prepare(draftName);
         const saved = await runtime.saveNewConnection();
+        await secretDraft.commit(saved);
         notifyProfileSaved(saved);
         return saved;
     }
@@ -419,6 +426,7 @@ export async function init() {
             try {
                 await secretDraft.prepare(name ? name.value.trim() : draftName);
                 created = await (name ? runtime.createFromCurrent(name.value.trim(), options) : runtime.saveNewConnection(options));
+                await secretDraft.commit(created);
                 root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
             } catch (error) {
                 if (!setGroupOptions(runtime.currentGroupSuggestion().groups, selection)) {
@@ -884,8 +892,34 @@ export async function init() {
         }
     }
 
+    function secretDraftInput() {
+        if (main_api !== 'openai') return null;
+        const key = sourceKey(oai_settings.chat_completion_source, oai_settings);
+        if (!MANAGED_SECRET_KEYS.includes(key) || key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT) return null;
+        const input = document.querySelector(`#rm_api_block input#${key}`)
+            ?? document.querySelector(`#openai_settings input.${key}`);
+        return input && !input.disabled ? { key, input } : null;
+    }
+
     function captureClick(event) {
         if (stopped) return;
+        const connect = event.target.closest?.('#api_button_openai');
+        if (connect && !replayingConnect && main_api === 'openai') {
+            const field = secretDraftInput();
+            if (field?.input.value.trim()) {
+                event.preventDefault(); event.stopImmediatePropagation();
+                void guarded(async () => {
+                    const name = runtime.selected()?.name ?? runtime.newConnectionName?.()
+                        ?? sourceLabel(oai_settings.chat_completion_source);
+                    await secretDraft.prepare(name);
+                    if (!stopped && connect.isConnected) {
+                        replayingConnect = true;
+                        try { connect.click(); } finally { replayingConnect = false; }
+                    }
+                })();
+                return;
+            }
+        }
         const busy = pendingProfileSwitch || pendingProfileSave || runtime.isSwitching();
         if (busy && event.target.closest?.('#update_connection_profile, #create_connection_profile, #edit_connection_profile, #reload_connection_profile, #delete_connection_profile')) {
             event.preventDefault(); event.stopImmediatePropagation(); return;

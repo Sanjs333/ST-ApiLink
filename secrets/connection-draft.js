@@ -13,7 +13,7 @@ function nextSecretLabel(name, entries) {
 /** Save pasted keys using the connection's name and keep the pasted value out of profile settings. */
 export function createConnectionSecretDraft({ runtime, getInput, getSecrets, resolveSourceKey, readVault, refresh, write, remove,
     setInputValue = (input, value) => { input.value = value; }, onNotice = () => {} }) {
-    let pendingWrite = null, preparing = false, disposed = false;
+    let pendingWrite = null, pendingBinding = null, preparing = false, disposed = false;
     const context = () => JSON.stringify(runtime.keyContext());
     const pending = () => {
         const field = getInput();
@@ -25,7 +25,7 @@ export function createConnectionSecretDraft({ runtime, getInput, getSecrets, res
     function describe(profile) {
         const previous = savedReference(profile);
         const pasted = Boolean(pending());
-        const changed = pasted || runtime.hasCredentialChanges();
+        const changed = pasted || Boolean(pendingBinding) || runtime.hasCredentialChanges();
         const replaced = changed && previous && (pasted || !sameReference(previous, runtime.currentCredential()));
         const stored = replaced && getSecrets()[previous.key]?.some(entry => entry.id === previous.id);
         return {
@@ -78,6 +78,7 @@ export function createConnectionSecretDraft({ runtime, getInput, getSecrets, res
             setInputValue(input, '');
             if (!await runtime.bindCurrent(key, id)) throw new Error('新密钥尚未绑定，请重试。');
             assertContext();
+            pendingBinding = { key, id, value, context: initialContext };
             pendingWrite = null;
         } catch (error) {
             if (!disposed && sameContext() && !input.value) setInputValue(input, original);
@@ -103,13 +104,36 @@ export function createConnectionSecretDraft({ runtime, getInput, getSecrets, res
         }
     }
 
+    async function removeTemporarySecret() {
+        const wasPendingWrite = !pendingBinding;
+        const binding = pendingBinding ?? pendingWrite;
+        if (!binding) return;
+        if (pendingBinding) pendingBinding = null;
+        else pendingWrite = null;
+        if (references(binding).length || runtime.isCredentialInUse(binding)) return;
+        try { await remove(binding.key, binding.id); }
+        catch (error) {
+            if (wasPendingWrite) pendingWrite = binding;
+            else pendingBinding = binding;
+            throw error;
+        }
+    }
+
     return {
-        prepare, describe, removePrevious, hasPending: () => Boolean(pending()),
-        discard() {
+        prepare, describe, removePrevious, hasPending: () => Boolean(pending() || pendingBinding),
+        async commit(profile) {
+            if (!pendingBinding) return;
+            if (sameReference(pendingBinding, savedReference(profile))) { pendingBinding = null; return; }
+            await removeTemporarySecret();
+        },
+        async keepOnly(key, id) {
+            if (pendingBinding && !sameReference(pendingBinding, { key, id })) await removeTemporarySecret();
+        },
+        async discard() {
             const field = getInput();
             if (field?.input.value) setInputValue(field.input, '');
-            pendingWrite = null;
+            await removeTemporarySecret();
         },
-        cleanup() { disposed = true; pendingWrite = null; },
+        cleanup() { disposed = true; pendingWrite = null; pendingBinding = null; },
     };
 }

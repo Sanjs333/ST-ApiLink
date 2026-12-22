@@ -606,7 +606,7 @@ export function createSecretManager(runtime, onError = showError) {
                             success = true;
                             progress.textContent = '已选择：' + presentation.title;
                         } finally {
-                            state.busy = false; connectingToken = null; render(success);
+                            state.busy = false; connectingToken = null; render(false);
                             if (success && closeOnChoose) root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
                             if (success && keyboard) list.querySelector('[aria-current="true"][tabindex="0"]')?.focus({ preventScroll: true });
                         }
