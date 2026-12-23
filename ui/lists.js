@@ -158,9 +158,12 @@ export function continuousList(container, renderRow, { emptyText = '没有匹配
             while (limit <= index) append();
             const row = rows[index]?.node;
             if (!row) return false;
+            pendingPosition = null;
+            const bounds = row.getBoundingClientRect();
+            const top = container.scrollTop + bounds.top - viewportTop();
             const target = align === 'start'
-                ? row.offsetTop
-                : row.offsetTop - Math.max(0, (container.clientHeight - row.offsetHeight) / 2);
+                ? top
+                : top - Math.max(0, (container.clientHeight - bounds.height) / 2);
             container.scrollTop = Math.max(0, Math.min(target, container.scrollHeight - container.clientHeight));
             return true;
         },

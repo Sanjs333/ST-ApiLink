@@ -663,7 +663,7 @@ export async function init() {
                     isDisabled: () => busy, isCurrent: () => profile.id === runtime.selected()?.id,
                     isConnecting: () => connectingId === profile.id, onError: showError,
                     toggleSelected: () => { setSelected(profile.id, !selection.has(profile.id)); updateControls(checkbox.closest('.cw-profile-row')); },
-                    activate: async ({ keyboard }) => {
+                    activate: async () => {
                         busy = true; connectingId = profile.id; updateControls();
                         let success = false;
                         try {
@@ -672,8 +672,9 @@ export async function init() {
                             if (runtime.selected()?.id !== profile.id) throw new Error('方案未能切换，请重试。');
                             success = true;
                         } finally {
-                            busy = false; connectingId = null; render(success);
-                            if (success && keyboard) list.querySelector('[aria-current="true"][tabindex="0"]')?.focus({ preventScroll: true });
+                            busy = false; connectingId = null;
+                            if (success) root.closest('dialog')?.querySelector('.popup-button-ok')?.click();
+                            else render();
                         }
                     },
                 });
@@ -775,7 +776,14 @@ export async function init() {
             usageControls.filterRow, bulkControls, selectionNote, list, progress, footer);
         const unsubscribeUsage = runtime.usage?.subscribe(() => render());
         render();
-        try { await dialog(root, { searchableSelects: '.cw-group-filter' }); }
+        try {
+            const result = dialog(root, { searchableSelects: '.cw-group-filter' });
+            requestAnimationFrame(() => {
+                const selected = runtime.selected();
+                if (!closed && selected) scroller.reveal(selected.id);
+            });
+            await result;
+        }
         finally { closed = true; managerRender = null; unsubscribeUsage?.(); scroller.cleanup(); }
     }
 

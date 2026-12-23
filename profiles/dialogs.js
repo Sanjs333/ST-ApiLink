@@ -80,16 +80,15 @@ export async function confirmUnsavedPresetSwitch({ current, target, profile }) {
 export async function confirmSecretProfileSwitch({ current, target, previous = null, shared = false }) {
     const root = element('div', { class: 'cw-dialog cw-editor cw-delete-confirm' });
     const checkbox = element('input', {
-        type: 'checkbox', checked: false, disabled: !previous || shared,
+        type: 'checkbox', checked: false, disabled: !previous,
     });
     const currentName = current.name || '未命名配置';
     const next = target && target.id === current.id ? '重新加载当前配置' : `切换到「${target?.name || '空白连接'}」`;
     root.append(element('h3', { text: '切换前处理临时密钥？' }),
         element('p', { text: `「${currentName}」当前使用了尚未保存的密钥。你可以更新此方案、另存为新方案，或放弃密钥修改后${next}。` }),
-        element('label', { class: 'checkbox_label cw-delete-key-option' }, [checkbox, element('span', { text: '删除之前引用的密钥' })]),
-        element('p', { class: 'cw-note', text: shared ? '原密钥仍被其他配置引用，会保留。'
-            : previous ? '勾选后，原密钥会在配置保存成功后删除。' : '此配置没有可删除的原密钥。' }),
-        element('p', { class: 'cw-note', text: `点「放弃并切换」将放弃改动并${next}。` }));
+        element('label', { class: 'checkbox_label cw-delete-key-option' }, [checkbox, element('span', { text: '删除之前引用的密钥' })]));
+    if (shared || !previous) root.append(element('p', { class: 'cw-note', text: shared
+        ? '原密钥仍被其他配置引用，会保留。' : '此配置没有可删除的原密钥。' }));
     const popup = new Popup(root, POPUP_TYPE.CONFIRM, '', {
         okButton: '更新方案', cancelButton: false, defaultResult: POPUP_RESULT.CANCELLED,
         customButtons: [

@@ -24,7 +24,7 @@ export function createProfileGroupControls({ runtime, models = null, onChange = 
     let groupNames = new Map();
     let visibleGroupIds = null;
     const filter = element('select', { class: 'text_pole cw-group-filter', 'aria-label': '筛选分组',
-        onchange: () => onChange(true) });
+        onchange: () => onChange() });
     const report = error => { try { onError(error); } catch { /* Keep the dialog usable after reporting. */ } };
     async function act(callback) {
         if (actionBusy || isBusy()) return;
