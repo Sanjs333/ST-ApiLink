@@ -1318,12 +1318,12 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                 }
                 return { profile, previous: structuredClone(profile), next };
             });
-            const previousCurrent = selected()?.id;
+            let reboundProfileId = null;
             for (const change of changes) replaceProfile(change.profile, change.next);
             try {
                 await verifySavedProfiles(changes.map(change => change.next));
                 const current = selected();
-                if (current && selectedIds.has(current.id)) {
+                if (main_api === 'openai' && current && selectedIds.has(current.id)) {
                     if (oai_settings.chat_completion_source === 'custom') {
                         const state = oai_settings.custom_provider_state;
                         if (state?.active?.auth?.mode === 'none') throw new Error('当前连接不使用密钥，无法批量更换。');
@@ -1332,10 +1332,13 @@ export function createProfileRuntime({ models, onError = console.error, onChange
                             catch { state.active.credential = { mode: 'unbound' }; }
                         }
                         await bindCustomCredential(key, id);
+                        const binding = oai_settings.custom_provider_state?.active?.credential;
+                        if (binding?.mode !== 'reference' || binding.key !== key || binding.id !== id) throw new Error('密钥未能切换，请重试。');
                     } else {
                         await rotateSecret(key, id);
                         if (!secret_state[key]?.some(entry => entry.id === id && entry.active)) throw new Error('密钥未能切换，请重试。');
                     }
+                    reboundProfileId = current.id;
                 }
             } catch (error) {
                 for (const change of changes) replaceProfile(change.profile, change.previous);
@@ -1350,7 +1353,10 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             credentialBeforeNone = null;
             refreshCustomConnection();
             syncProfileList();
-            return { profiles: changes.length, current: Boolean(previousCurrent && selectedIds.has(previousCurrent)) };
+            const current = main_api === 'openai' && reboundProfileId !== null && selected()?.id === reboundProfileId;
+            const binding = current ? currentCredential() : null;
+            if (binding?.key === key && binding.id === id) connectionStatus.start();
+            return { profiles: changes.length, current };
         },
         async rebindSecret(from, to) {
             if (disposed || !from?.key || from.key !== to?.key || !from.id || !to.id || from.id === to.id) throw new Error('请选择同一服务中有效的重复密钥。');
