@@ -943,7 +943,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             }
             if (checkDraftChanges) {
                 draftBaseline = savedDraft;
-                if (hasUnsavedChanges()) {
+                if (hasConnectionChanges()) {
                     syncProfileList();
                     throw new Error('新方案已保存，但保存期间连接设置又发生了变化，请检查新的修改。');
                 }
@@ -1131,7 +1131,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
             try { await runtime.save(profile, next, { verifyPersistence: true, expectedProxy: proxyPlan.expected }); }
             catch (error) { rollbackDraftProxy(proxyPlan); throw error; }
             draftBaseline = savingDraft;
-            if (hasUnsavedChanges()) throw new Error('保存期间连接设置又发生了变化，请先处理新的修改。');
+            if (hasConnectionChanges()) throw new Error('保存期间连接设置又发生了变化，请先处理新的修改。');
             projectDraftProxy(proxyPlan);
             markClean();
             onChange();
