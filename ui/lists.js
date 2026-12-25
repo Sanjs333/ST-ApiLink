@@ -2,7 +2,7 @@ import { element, button } from './common.js';
 
 /** Row activation excludes child controls and uses selection while in bulk mode. */
 export function bindListRow(row, { label, activate, toggleSelected, isMulti, isSelected, isDisabled,
-    canActivate = () => true, isCurrent = () => false, isConnecting = () => false, onError }) {
+    canActivate = () => true, isCurrent = () => false, currentLabel = '当前使用', isConnecting = () => false, onError }) {
     const indicator = element('span', { class: 'cw-connection-state', 'aria-hidden': 'true' }, [element('i', { class: 'fa-solid fa-plug' })]);
     const icon = indicator.firstElementChild;
     let previousState = null;
@@ -18,13 +18,13 @@ export function bindListRow(row, { label, activate, toggleSelected, isMulti, isS
         row.tabIndex = multi || available ? 0 : -1;
         if (multi || available) row.setAttribute('role', multi ? 'checkbox' : 'button');
         else row.removeAttribute('role');
-        row.setAttribute('aria-label', multi ? '勾选 ' + label : label + (current ? '，当前使用' : available ? '，点击切换' : ''));
+        row.setAttribute('aria-label', multi ? '勾选 ' + label : label + (current ? '，' + currentLabel : available ? '，点击切换' : ''));
         row.setAttribute('aria-disabled', String(disabled));
         if (multi) row.setAttribute('aria-checked', String(selected));
         else row.removeAttribute('aria-checked');
         row.setAttribute('aria-current', String(current));
         indicator.hidden = multi || (!available && !current);
-        indicator.title = connecting ? '正在切换' : current ? '当前使用' : '点击切换';
+        indicator.title = connecting ? '正在切换' : current ? currentLabel : '点击切换';
         indicator.classList.toggle('cw-connection-current', current);
         icon.className = 'fa-solid ' + (connecting ? 'fa-spinner fa-spin' : current ? 'fa-circle-check' : 'fa-plug');
     };

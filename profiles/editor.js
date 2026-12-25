@@ -8,7 +8,7 @@ import { normalizeCustomEndpoint } from '../compat/custom-connection.js';
 import { assertCustomCompatibility, supportsRequestSecretId } from '../compat/host.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT } from '../../../../popup.js';
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
-import { PROFILE_FIELD, profileSource, profileEditorFields, resolveProfileProxy, editedCustomSnapshot, approvedCredential, customCredentialApprovalReason, sameCustomEndpoint, normalizeMetadata, keyBinding } from './state.js';
+import { PROFILE_FIELD, profileSource, profileEditorFields, resolveProfileProxy, editedCustomSnapshot, approvedCredential, customCredentialApprovalReason, sameCustomEndpoint, normalizeMetadata, profileKeyReference } from './state.js';
 import { sourceKey } from './runtime.js';
 import { secretName } from '../secrets/manager.js';
 import { element, button, dialog, showError, themedPopupOptions } from '../ui/common.js';
@@ -149,7 +149,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
         bindingField('reasoning-template', '推理模板', reasoningBinding, '加载此连接方案时，同时切换所选推理模板。', '解除推理模板绑定'),
     ]);
 
-    let binding = keyBinding(profile) ?? (profile['secret-id'] ? { key: sourceKey(profileSource(profile), initialFields), id: profile['secret-id'] } : null);
+    let binding = profileKeyReference(profile, source => sourceKey(source, initialFields));
     let keySelectionRoot = profile['custom-connection']?.credential?.endpoint ?? endpoint.value;
     let explicitlyNoKey = profile['custom-connection']?.credential?.mode === 'none' || profile['custom-connection']?.credential?.mode === 'legacy-custom' && profile['custom-connection'].credential.id === null;
     let keyBeforeNone = null;
@@ -269,7 +269,7 @@ export async function editProfile(profile, { runtime, vault, models, parameterPr
                     renderKey();
                 },
                 onNone: canToggleNone ? toggleNoKey : null, isNone: () => Boolean(explicitlyNoKey),
-                isChosen: entry => binding?.key === entry.key && binding.id === entry.id, onChoose: entry => {
+                getChosen: () => binding, onChoose: entry => {
                     binding = { key: entry.key, id: entry.id }; keySelectionRoot = endpoint.value; explicitlyNoKey = false; keyBeforeNone = null; renderKey();
                 } });
         } catch (error) { onError(error); }

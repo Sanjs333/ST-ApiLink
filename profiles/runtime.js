@@ -12,7 +12,7 @@ import { uuidv4, cancelDebounce, escapeHtml } from '../../../../utils.js';
 import { getPresetManager } from '../../../../preset-manager.js';
 import { Fuse } from '../../../../../lib.js';
 import { t } from '../../../../i18n.js';
-import { PROFILE_FIELD, captureMetadata, ensureNoProxyPreset, normalizeMetadata, profileSource, profileProblems, keyBinding, sameCustomEndpoint, emptyConnectionFields, emptyCustomConnection, connectionDraftValue, draftFingerprint } from './state.js';
+import { PROFILE_FIELD, captureMetadata, ensureNoProxyPreset, normalizeMetadata, profileSource, profileProblems, profileKeyReference, sameCustomEndpoint, emptyConnectionFields, emptyCustomConnection, connectionDraftValue, draftFingerprint } from './state.js';
 import { CUSTOM_MODEL_SOURCES } from '../models/custom.js';
 import { rebindProfileSecret } from '../secrets/deduplication.js';
 import { PROXY_AUTH_SOURCES, connectionFieldMatches, createUsageHistory, observeUsageRequests, requestMatchesConnection } from './usage.js';
@@ -195,7 +195,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
     };
     const activeSecretId = key => secret_state[key]?.find(entry => entry.active)?.id;
     const currentCredential = () => {
-        if (oai_settings.chat_completion_source === 'custom' && oai_settings.custom_provider_state?.active) {
+        if (main_api === 'openai' && oai_settings.chat_completion_source === 'custom' && oai_settings.custom_provider_state?.active) {
             const binding = oai_settings.custom_provider_state.active.credential;
             if (binding.mode === 'reference') return { key: binding.key, id: binding.id };
             if (binding.mode === 'legacy-custom' && binding.id) return { key: SECRET_KEYS.CUSTOM, id: binding.id };
@@ -381,8 +381,7 @@ export function createProfileRuntime({ models, onError = console.error, onChange
         if (profileSource(profile) !== connection.source || savedModel !== connection.model) return null;
         const savedFields = custom?.settings ?? profile[PROFILE_FIELD]?.fields;
         if (Object.entries(savedFields ?? {}).some(([field, value]) => field !== 'custom_model' && !connectionFieldMatches(field, connection.fields[field], value))) return null;
-        const saved = keyBinding(profile) ?? (!custom && !profile.exclude?.includes('secret-id') && profile['secret-id']
-            ? { key: sourceKey(connection.source, connection.fields), id: profile['secret-id'] } : null);
+        const saved = profileKeyReference(profile, source => sourceKey(source, connection.fields));
         if (reference && saved && (reference.key !== saved.key || reference.id !== saved.id)) return null;
         if (PROXY_AUTH_SOURCES.has(connection.source)) {
             const proxy = profile[PROFILE_FIELD]?.proxy ?? (profile.exclude?.includes('proxy') ? { mode: 'inherit' }

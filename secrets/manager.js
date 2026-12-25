@@ -11,7 +11,8 @@ import { element, button, field, dialog, searchInput, notify, showError, themedP
 import { continuousList, bindListRow, createUsageControls } from '../ui/lists.js';
 import { groupDuplicateSecrets, mergeDuplicateSecrets } from './deduplication.js';
 import { requestSecretJson, scanSecretFingerprints } from './scanner.js';
-import { matchesIdleDays, compareUsageTimes, describeUsage } from '../profiles/usage.js';
+import { describeUsage } from '../profiles/usage.js';
+import { matchesBinding, secretList, tokenFor } from './list.js';
 import { validateServiceAccountJson } from './service-account.js';
 
 const SPECIAL_NAMES = {
@@ -21,7 +22,6 @@ const SPECIAL_NAMES = {
 };
 export const secretName = key => SPECIAL_NAMES[key] ?? key.replace(/^api_key_/, '');
 export const MANAGED_SECRET_KEYS = Object.values(SECRET_KEYS).filter(key => key.startsWith('api_key_') || key === 'vertexai_service_account_json');
-const tokenFor = entry => JSON.stringify([entry.key, entry.id]);
 
 export function createSecretManager(runtime, onError = showError) {
     const sessions = new Set();
@@ -207,13 +207,14 @@ export function createSecretManager(runtime, onError = showError) {
         return created;
     }
 
-    async function open({ onChoose = null, canChoose = () => true, isChosen = null, getChosen = () => runtime.currentCredential?.(), onNone = null, isNone = () => false, onRebind = null, allowedKeys = MANAGED_SECRET_KEYS, defaultKey = '', title = '管理 API 密钥', closeOnChoose = false } = {}) {
+    async function open({ onChoose = null, canChoose = () => true, getChosen = () => runtime.currentCredential?.(), onNone = null, isNone = () => false, onRebind = null, allowedKeys = MANAGED_SECRET_KEYS, defaultKey = '', title = '管理 API 密钥', closeOnChoose = false } = {}) {
         if (disposed) return;
         const root = element('div', { class: 'cw-dialog cw-manager' });
         const list = element('div', { class: 'cw-list' });
         const progress = element('div', { class: 'cw-progress cw-note', role: 'status' });
         const count = element('span', { class: 'cw-note cw-bulk-count' });
         const hiddenSelectionNote = element('div', { class: 'cw-note cw-hidden-selection-note', hidden: true });
+        const referenceNote = element('div', { class: 'cw-note cw-selection-note', role: 'status', hidden: true });
         const browseCount = element('span', { class: 'cw-note' });
         const selection = createSecretSelection();
         const state = { stop: false, busy: true, scanning: false, merging: false, deleting: false, closed: false, multi: false, controller: null };
@@ -221,7 +222,6 @@ export function createSecretManager(runtime, onError = showError) {
         sessions.add(state);
         let query = '';
         let duplicateGroups = [];
-        let referenceIndex = new Map();
         let connectingToken = null;
         const duplicateNotes = new Map();
         const duplicateSummary = element('div', { class: 'cw-note cw-dedup-summary', hidden: true });
@@ -231,28 +231,15 @@ export function createSecretManager(runtime, onError = showError) {
         category.value = allowedKeys.includes(defaultKey) ? defaultKey : '';
         const referencesFilter = element('select', { class: 'text_pole cw-reference-filter', 'aria-label': '筛选方案引用' }, [new Option('全部引用', ''), new Option('已被方案引用', 'referenced'), new Option('未被方案引用', 'unreferenced')]);
         const usageControls = createUsageControls({ kind: 'secret', onChange: () => render(true) });
-        const search = searchInput('搜索密钥名称、服务或 ID', () => { query = search.value.trim().toLocaleLowerCase(); render(true); });
+        const search = searchInput('搜索密钥名称、方案、服务或 ID', () => { query = search.value.trim().toLocaleLowerCase(); render(true); });
         category.addEventListener('change', () => render(true));
         referencesFilter.addEventListener('change', () => render(true));
         const rows = () => allowedKeys.flatMap(key => (secret_state[key] ?? []).map(entry => ({ key, id: entry.id, label: entry.label, active: entry.active })));
         const lastUsed = entry => runtime.usage?.secretTime(entry.key, entry.id) ?? null;
-        const matchesBinding = (entry, current) => current?.key === entry.key && current.id === entry.id;
-        const isCurrent = entry => isChosen ? Boolean(isChosen(entry)) : matchesBinding(entry, getChosen());
-        const filtered = (entries = rows()) => {
-            referenceIndex = indexSecretReferences(runtime.profiles(), sourceKey);
-            const now = Date.now();
-            const times = new Map(entries.map(entry => [entry, lastUsed(entry)]));
-            const binding = isChosen ? null : getChosen();
-            const current = new Set(entries.filter(isChosen ?? (entry => matchesBinding(entry, binding))));
-            return entries.filter(entry => {
-                const hasReferences = Boolean(referenceIndex.get(tokenFor(entry))?.length);
-                return (!category.value || entry.key === category.value)
-                    && (!query || [entry.label, secretName(entry.key), entry.id, ...(referenceIndex.get(tokenFor(entry)) ?? []).map(profile => profile.name)].join(' ').toLocaleLowerCase().includes(query))
-                    && (!referencesFilter.value || (referencesFilter.value === 'referenced' ? hasReferences : !hasReferences))
-                    && matchesIdleDays(times.get(entry), usageControls.days, now);
-            }).sort((a, b) => compareUsageTimes(times.get(a), times.get(b), usageControls.oldestFirst)
-                || Number(current.has(b)) - Number(current.has(a)));
-        };
+        const filtered = () => secretList(rows(), {
+            profiles: runtime.profiles(), sourceKey, current: runtime.currentCredential?.(), chosen: getChosen(), lastUsed, secretName,
+            category: category.value, query, referenceFilter: referencesFilter.value, days: usageControls.days, oldestFirst: usageControls.oldestFirst,
+        });
         let visibleSecrets = [];
         let revealCurrent = true;
         const guarded = action => async () => { try { await action(); } catch (error) { onError(error); } };
@@ -326,7 +313,7 @@ export function createSecretManager(runtime, onError = showError) {
             }
         }
         const bulkRename = button('按方案名批量重命名', guarded(() => renameByProfile(state.multi
-            ? rows().filter(entry => selection.has(tokenFor(entry))) : filtered())), 'cw-bulk-rename');
+            ? rows().filter(entry => selection.has(tokenFor(entry))) : filtered().visible)), 'cw-bulk-rename');
         function dismissDuplicateReview() {
             discardDuplicates();
             progress.textContent = '已退出查重结果，未合并密钥。';
@@ -355,7 +342,7 @@ export function createSecretManager(runtime, onError = showError) {
                     for (const entry of group.duplicates) duplicateNotes.set(tokenFor(entry), '重复密钥 · 合并到「' + (group.keep.label || '未命名密钥') + '」');
                 }
                 const duplicates = duplicateGroups.flatMap(group => group.duplicates);
-                referenceIndex = indexSecretReferences(runtime.profiles(), sourceKey);
+                const referenceIndex = indexSecretReferences(runtime.profiles(), sourceKey);
                 const references = new Set(duplicates.flatMap(entry => (referenceIndex.get(tokenFor(entry)) ?? []).map(profile => profile.id)));
                 duplicateSummary.textContent = `${duplicateGroups.length} 组重复 · 可合并 ${duplicates.length} 把 · ${references.size} 个方案自动改绑`;
                 progress.textContent = duplicates.length ? '已核对全部服务；仅合并同一服务下完整值相同的密钥，优先保留当前启用项。' : '未发现同一服务下完整值相同的重复密钥。';
@@ -490,7 +477,7 @@ export function createSecretManager(runtime, onError = showError) {
             try {
                 const result = await onNone();
                 progress.textContent = result?.message ?? (isNone() ? '当前连接不发送密钥' : '已取消不使用密钥，请选择密钥');
-            } finally { nonePending = false; updateControls(); }
+            } finally { nonePending = false; render(); }
         })) : null;
         function stopBulkDelete() {
             if (state.stop) return;
@@ -509,21 +496,23 @@ export function createSecretManager(runtime, onError = showError) {
             try {
                 await readSecretState();
                 if (cancelled()) return;
-                const selected = rows().filter(entry => selection.has(tokenFor(entry)));
+                const listSnapshot = filtered();
+                const selected = listSnapshot.all.filter(entry => selection.has(tokenFor(entry)));
                 if (!selected.length) throw new Error('请先勾选要删除的密钥。');
-                const previewReferences = indexSecretReferences(runtime.profiles(), sourceKey);
                 const snapshots = new Map(selected.map(entry => [tokenFor(entry), {
-                    profiles: new Set((previewReferences.get(tokenFor(entry)) ?? []).map(profile => profile.id)),
-                    active: Boolean(entry.active), current: isCurrent(entry), lastUsed: lastUsed(entry),
+                    profiles: new Set(entry.references.map(profile => profile.id)),
+                    active: Boolean(entry.active), current: entry.current, chosen: entry.chosen, lastUsed: entry.lastUsed,
                 }]));
                 const references = new Set([...snapshots.values()].flatMap(snapshot => [...snapshot.profiles]));
-                const currentCount = selected.filter(isCurrent).length;
+                const currentCount = selected.filter(entry => entry.current).length;
+                const includesChoice = selected.some(entry => entry.chosen && !entry.current);
                 const defaultCount = selected.filter(entry => entry.active).length;
-                const visible = new Set(filtered().map(tokenFor));
+                const visible = new Set(listSnapshot.visible.map(tokenFor));
                 const hidden = selected.filter(entry => !visible.has(tokenFor(entry))).length;
                 const message = `删除 ${selected.length} 把密钥？`
                     + (references.size ? ` 有 ${references.size} 个方案引用它们，之后需要重新选择密钥。` : '')
                     + (currentCount ? ` 包含 ${currentCount} 把当前连接使用的密钥。` : '')
+                    + (includesChoice ? ' 包含此窗口选中的密钥。' : '')
                     + (defaultCount ? ` 包含 ${defaultCount} 把服务默认密钥，删除后该服务可能改用其他密钥。` : '')
                     + (hidden ? ` 其中 ${hidden} 把不在当前筛选结果中。` : '');
                 if (!await Popup.show.confirm('删除密钥', message, themedPopupOptions()) || cancelled()) return;
@@ -543,7 +532,8 @@ export function createSecretManager(runtime, onError = showError) {
                         const snapshot = snapshots.get(tokenFor(entry));
                         const newReference = referencingProfiles(runtime.profiles(), entry.key, entry.id, sourceKey).some(profile => !snapshot.profiles.has(profile.id));
                         // Confirmed deletions remain valid only while no new dependency or use appears.
-                        if (newReference || (!snapshot.active && latest.active) || (!snapshot.current && isCurrent(latest))
+                        if (newReference || (!snapshot.active && latest.active) || (!snapshot.current && matchesBinding(latest, runtime.currentCredential?.()))
+                            || (!snapshot.chosen && matchesBinding(latest, getChosen()))
                             || (lastUsed(latest) ?? 0) > (snapshot.lastUsed ?? 0)) { retained++; continue; }
                         await mutate('delete', { key: entry.key, id: entry.id });
                         pendingDeletes.push(entry); affected.add(entry.key); completed++;
@@ -577,13 +567,16 @@ export function createSecretManager(runtime, onError = showError) {
                     if (checkbox.checked) selection.add(token); else selection.delete(token);
                     updateControls(checkbox.closest('.cw-secret-row'));
                 } });
-                const refs = referenceIndex.get(token) ?? [];
+                const refs = entry.references;
                 const presentation = secretPresentation(entry, refs);
-                const statuses = [refs.length ? `${refs.length} 个方案引用` : '未被方案引用', ...(isCurrent(entry) ? ['当前连接使用'] : []), ...(entry.active ? ['该服务默认密钥'] : [])];
-                const usage = describeUsage(lastUsed(entry));
-                const info = element('div', { class: 'cw-row-info' }, [element('span', { class: 'cw-row-title', text: presentation.title, title: presentation.referenceNames || presentation.originalName })]);
-                if (refs.length && presentation.originalName !== presentation.title) info.append(element('small', { class: 'cw-note', text: '密钥名：' + presentation.originalName }));
-                info.append(element('small', { class: 'cw-note', text: [secretName(entry.key), entry.id.slice(0, 8), ...statuses].join(' · '), title: presentation.referenceNames }),
+                const statuses = [refs.length ? `${refs.length} 个方案引用` : '未被方案引用'];
+                if (entry.current) statuses.push('当前连接使用');
+                else if (entry.chosen) statuses.push('此窗口选中');
+                if (entry.active) statuses.push('该服务默认密钥');
+                const usage = describeUsage(entry.lastUsed);
+                const info = element('div', { class: 'cw-row-info' }, [element('span', { class: 'cw-row-title', text: presentation.originalName })]);
+                if (refs.length) info.append(element('small', { class: 'cw-note', text: '关联方案：' + presentation.title, title: presentation.referenceNames }));
+                info.append(element('small', { class: 'cw-note', text: [secretName(entry.key), 'ID ' + entry.id.slice(0, 8), ...statuses].join(' · '), title: entry.id }),
                     element('small', { class: 'cw-note cw-usage-note', text: '最近使用：' + usage.text, title: usage.title }));
                 if (duplicateNotes.has(token)) info.append(element('small', { class: 'cw-warning', text: duplicateNotes.get(token) }));
                 const actions = element('div', { class: 'cw-row-actions' });
@@ -593,9 +586,9 @@ export function createSecretManager(runtime, onError = showError) {
                 })));
                 for (const child of actions.children) child.disabled = state.busy;
                 return bindListRow(element('div', { class: 'cw-list-row cw-secret-row' }, [checkbox, info, actions]), {
-                    label: presentation.title, isMulti: () => state.multi, isSelected: () => selection.has(token),
+                    label: presentation.originalName + '，ID ' + entry.id.slice(0, 8), isMulti: () => state.multi, isSelected: () => selection.has(token),
                     isDisabled: () => state.busy, canActivate: () => Boolean(onChoose && canChoose(entry)),
-                    isCurrent: () => isCurrent(entry), isConnecting: () => connectingToken === token, onError,
+                    isCurrent: () => entry.chosen, currentLabel: entry.current ? '当前使用' : '此窗口选中', isConnecting: () => connectingToken === token, onError,
                     toggleSelected: () => { if (selection.has(token)) selection.delete(token); else selection.add(token); updateControls(checkbox.closest('.cw-secret-row')); },
                     activate: async ({ keyboard }) => {
                         state.busy = true; connectingToken = token; updateControls();
@@ -604,7 +597,7 @@ export function createSecretManager(runtime, onError = showError) {
                             const result = await onChoose(entry);
                             if (result === false) { progress.textContent = '尚未选择密钥'; return; }
                             success = true;
-                            progress.textContent = '已选择：' + presentation.title;
+                            progress.textContent = '已选择：' + presentation.originalName;
                         } finally {
                             state.busy = false; connectingToken = null; render(false);
                             if (success && !closeOnChoose) requestAnimationFrame(() => {
@@ -685,25 +678,32 @@ export function createSecretManager(runtime, onError = showError) {
         }
         function render(reset = false) {
             if (loading || state.closed || disposed) return;
-            const entries = rows();
-            visibleSecrets = filtered(entries);
+            if (state.busy) { updateControls(); return; }
+            const { all: entries, visible } = filtered();
+            visibleSecrets = visible;
+            const current = entries.find(entry => entry.current && (!category.value || category.value === entry.key));
+            referenceNote.hidden = referencesFilter.value !== 'unreferenced' || !current || Boolean(query) || Boolean(usageControls.days);
+            if (!referenceNote.hidden) {
+                const id = current.id.slice(0, 8);
+                referenceNote.textContent = current.references.length
+                    ? '当前连接的密钥（ID ' + id + '）已被 ' + current.references.length + ' 个方案引用，已隐藏。'
+                    : '当前连接的密钥（ID ' + id + '）尚未被任何已保存的方案引用，也会出现在此列表中。';
+            }
             const all = new Set(), eligible = new Set();
             for (const entry of entries) {
-                const key = tokenFor(entry), refs = referenceIndex.get(key);
+                const key = tokenFor(entry), refs = entry.references;
                 all.add(key);
                 if (refs?.length === 1 && secretPresentation(entry, refs).canRename) eligible.add(key);
             }
             selection.refresh(all, new Set(visibleSecrets.map(tokenFor)), eligible);
-            if (!state.busy) {
-                scroller.setItems(visibleSecrets, { reset });
-                if (revealCurrent && !reset) {
-                    revealCurrent = false;
-                    requestAnimationFrame(() => {
-                        const chosen = getChosen();
-                        if (!chosen || state.closed || disposed) return;
-                        scroller.reveal(tokenFor(chosen));
-                    });
-                }
+            scroller.setItems(visibleSecrets, { reset });
+            if (revealCurrent && !reset) {
+                revealCurrent = false;
+                requestAnimationFrame(() => {
+                    const chosen = getChosen();
+                    if (!chosen || state.closed || disposed) return;
+                    scroller.reveal(tokenFor(chosen));
+                });
             }
             updateControls();
         }
@@ -714,7 +714,7 @@ export function createSecretManager(runtime, onError = showError) {
         root.append(element('div', { class: 'cw-header' }, [element('h3', { text: title }), browseCount, element('div', { class: 'cw-row-actions' }, [...(noKey ? [noKey] : []), scanDuplicates, stopScan, bulkRename, multiToggle, addKey])]),
             element('div', { class: 'cw-search-row' }, [search, category]),
             element('div', { class: 'cw-search-row cw-management-filters' }, [referencesFilter, usageControls.sortButton]),
-            usageControls.filterRow, bulkControls, hiddenSelectionNote, duplicateSummary, list, progress, footer);
+            usageControls.filterRow, referenceNote, bulkControls, hiddenSelectionNote, duplicateSummary, list, progress, footer);
         progress.textContent = '正在读取密钥列表…';
         updateControls();
         const updateNoneState = () => { if (!state.closed && !disposed) render(); };

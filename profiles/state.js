@@ -102,7 +102,8 @@ export function editedCustomSnapshot(profile, settings, credential) {
 
 export function keyBinding(profile) {
     const snapshot = profile['custom-connection'];
-    if (snapshot && !snapshot.excluded) {
+    if (snapshot) {
+        if (snapshot.excluded) return null;
         const credential = snapshot.credential;
         if (credential?.mode === 'reference') return { key: credential.key, id: credential.id };
         if (credential?.mode === 'legacy-custom' && credential.id) return { key: 'api_key_custom', id: credential.id };
@@ -117,7 +118,7 @@ export function profileProblems(profile, vault, nativeKey = null) {
         if (profile[PROFILE_FIELD]) normalizeMetadata(profile[PROFILE_FIELD]);
         if (profile['custom-connection'] && !profile['custom-connection'].excluded) validateCustomSnapshot(profile['custom-connection']);
     } catch { problems.push('连接或密钥地址绑定需要修复'); }
-    const binding = keyBinding(profile) ?? (profile['secret-id'] && nativeKey ? { key: nativeKey, id: profile['secret-id'] } : null);
+    const binding = profileKeyReference(profile, () => nativeKey);
     if (binding && !vault[binding.key]?.some(entry => entry.id === binding.id)) problems.push('保存的密钥已删除，请重新选择');
     if (profile['custom-connection']?.excluded) problems.push('此方案继承当前 Custom 连接');
     return problems;
@@ -143,11 +144,10 @@ export function customCredentialApprovalReason(credential, selectionRoot, saved)
 
 export function profileKeyReference(profile, sourceKey) {
     const binding = keyBinding(profile);
-    if (binding) return binding;
-    // An atomic Custom snapshot defines authentication; stale legacy fields must not override it.
-    if (profile['custom-connection'] && !profile['custom-connection'].excluded) return null;
+    // A Custom snapshot owns authentication, including explicit inheritance or no key.
+    if (binding || profile['custom-connection']) return binding;
     const id = profile['secret-id'];
-    if (!id) return null;
+    if (!id || profile.exclude?.includes('secret-id')) return null;
     const key = sourceKey?.(profileSource(profile), profile[PROFILE_FIELD]?.fields ?? {});
     return key ? { key, id } : null;
 }

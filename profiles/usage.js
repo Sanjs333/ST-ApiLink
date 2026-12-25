@@ -74,11 +74,21 @@ export function createUsageHistory({ getSettings, save, now = Date.now }) {
             const usage = records();
             if (!usage || disposed) return;
             const profileIds = new Set(profiles.map(profile => profile.id));
-            const secretIds = new Set(Object.entries(vault).flatMap(([key, entries]) =>
-                Array.isArray(entries) ? entries.map(entry => secretToken(key, entry.id)) : []));
+            // A failed or partial vault read can omit categories. An explicit null means empty.
+            const knownKeys = new Set(), secretIds = new Set();
+            for (const [key, entries] of Object.entries(vault ?? {})) {
+                if (entries !== null && !Array.isArray(entries)) continue;
+                knownKeys.add(key);
+                for (const entry of entries ?? []) secretIds.add(secretToken(key, entry.id));
+            }
             let dirty = false;
             for (const id of Object.keys(usage.profiles ?? {})) if (!profileIds.has(id)) { delete usage.profiles[id]; dirty = true; }
-            for (const token of Object.keys(usage.secrets ?? {})) if (!secretIds.has(token)) { delete usage.secrets[token]; dirty = true; }
+            for (const token of Object.keys(usage.secrets ?? {})) {
+                if (secretIds.has(token)) continue;
+                let key;
+                try { [key] = JSON.parse(token); } catch { continue; }
+                if (knownKeys.has(key)) { delete usage.secrets[token]; dirty = true; }
+            }
             if (dirty) changed();
         },
         subscribe(listener) { if (disposed) return () => {}; subscribers.add(listener); return () => subscribers.delete(listener); },
@@ -144,7 +154,9 @@ async function hasGenerationResponse(response, requestedStream) {
     if (!/^text\/event-stream\b/i.test(type) && !(requestedStream && !/\bjson\b/i.test(type))) {
         // Some hosts return HTTP 200 with an error object rather than an error status.
         const data = await response.clone().json();
-        return !!data && typeof data === 'object' && !data.error && !data.quota_error;
+        if (!data || data.error || data.quota_error || data.type === 'error') return false;
+        return Boolean(data.choices?.length || data.candidates?.length || data.content?.length || data.text
+            || data.message?.content?.length || data.message?.tool_calls?.length || data.message?.tool_plan);
     }
     // Observe only the beginning of a stream. Do not wait for EOF, and do not
     // retain message content. The host still reads its original response.

@@ -1,4 +1,4 @@
-import { keyBinding, profileSource, referencingProfiles, PROFILE_FIELD } from '../profiles/state.js';
+import { profileKeyReference, profileSource, referencingProfiles, PROFILE_FIELD } from '../profiles/state.js';
 
 const sameBinding = (binding, entry) => binding?.key === entry.key && binding.id === entry.id;
 const validEntry = entry => typeof entry?.key === 'string' && Boolean(entry.key)
@@ -30,10 +30,8 @@ export function rebindProfileSecret(profile, from, to, resolveSourceKey) {
     if (!validEntry(from) || !validEntry(to) || from.key !== to.key) throw new Error('密钥合并只能使用同一服务的有效密钥。');
     if (from.id === to.id) return null;
     const snapshot = profile['custom-connection'];
-    const binding = keyBinding(profile);
+    if (!sameBinding(profileKeyReference(profile, resolveSourceKey), from)) return null;
     const nativeKey = resolveSourceKey?.(profileSource(profile), profile[PROFILE_FIELD]?.fields ?? {});
-    const effective = binding ?? (!snapshot || snapshot.excluded ? profile['secret-id'] && nativeKey ? { key: nativeKey, id: profile['secret-id'] } : null : null);
-    if (!sameBinding(effective, from)) return null;
 
     const next = structuredClone(profile);
     if (snapshot && !snapshot.excluded) {
